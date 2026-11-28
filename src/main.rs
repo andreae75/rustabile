@@ -10,8 +10,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 mod durate;
+mod info;
 mod lingua;
+mod ordine;
 mod salta;
+mod sessione;
 mod vumeter;
 
 use gst::prelude::*;
@@ -28,6 +31,8 @@ const ESTENSIONI_PLAYLIST: &[&str] = &["m3u", "m3u8", "pls"];
 
 /// Una voce della playlist: un file locale o uno stream radio, sempre come URI.
 struct Voce {
+    /// Numero di serie, dato quando entra in playlist: resta suo anche se la sposti.
+    id: u64,
     uri: String,
     nome: String,
     /// Durata in secondi scritta nella playlist di provenienza, se c'è.
@@ -55,6 +60,14 @@ struct Stato {
     dettagli: gtk::Label,
     /// Le due barre dei livelli, sinistro e destro.
     vu: vumeter::VuMeter,
+    giro: ordine::Giro,
+    prossimo_id: u64,
+    /// Errori di riproduzione di fila: con "ripeti" evitano di girare a vuoto.
+    errori: usize,
+    /// Il brano e il secondo da cui ripartire, finché non si preme play.
+    riprendi: Option<(usize, u64)>,
+    /// Il secondo a cui saltare appena il brano è pronto.
+    salta_a: Option<u64>,
     qualita: Qualita,
     impostazioni: Impostazioni,
     /// Il pannello playlist: una griglia (numero, titolo, durata) su questo elenco.
@@ -116,6 +129,10 @@ struct Impostazioni {
     trascina_suona: bool,
     /// Il pannello playlist era aperto all'ultima chiusura.
     mostra_playlist: bool,
+    casuale: bool,
+    ripeti: bool,
+    /// Alla riapertura ritrovare playlist, brano e punto.
+    riprendi: bool,
     /// Lingua dell'interfaccia: "auto" (quella del desktop) o "it", "en", "de", "es", "fr".
     lingua: String,
     volume: f64,
@@ -136,6 +153,9 @@ impl Impostazioni {
         Impostazioni {
             trascina_suona: kf.boolean(Self::GRUPPO, "trascina_suona").unwrap_or(true),
             mostra_playlist: kf.boolean(Self::GRUPPO, "mostra_playlist").unwrap_or(false),
+            casuale: kf.boolean(Self::GRUPPO, "casuale").unwrap_or(false),
+            ripeti: kf.boolean(Self::GRUPPO, "ripeti").unwrap_or(false),
+            riprendi: kf.boolean(Self::GRUPPO, "riprendi").unwrap_or(true),
             lingua: kf
                 .string(Self::GRUPPO, "lingua")
                 .map(|s| s.to_string())
@@ -148,6 +168,9 @@ impl Impostazioni {
         let kf = glib::KeyFile::new();
         kf.set_boolean(Self::GRUPPO, "trascina_suona", self.trascina_suona);
         kf.set_boolean(Self::GRUPPO, "mostra_playlist", self.mostra_playlist);
+        kf.set_boolean(Self::GRUPPO, "casuale", self.casuale);
+        kf.set_boolean(Self::GRUPPO, "ripeti", self.ripeti);
+        kf.set_boolean(Self::GRUPPO, "riprendi", self.riprendi);
         kf.set_string(Self::GRUPPO, "lingua", &self.lingua);
         kf.set_double(Self::GRUPPO, "volume", self.volume);
         let percorso = Self::percorso();
@@ -198,6 +221,9 @@ impl Stato {
         let Some(voce) = self.playlist.get(indice) else {
             return;
         };
+        self.riprendi = None;
+        self.salta_a = None;
+        self.giro.segna(voce.id);
         let _ = self.playbin.set_state(gst::State::Null);
         self.vu.dimentica();
         self.playbin.set_property("uri", voce.uri.as_str());
@@ -272,6 +298,11 @@ impl Stato {
     /// Aggiunge voci in fondo alla playlist (e al pannello), senza farle partire.
     fn estendi(&mut self, nuove: Vec<Voce>) {
         let prima = self.playlist.len();
+        let mut nuove = nuove;
+        for voce in &mut nuove {
+            self.prossimo_id += 1;
+            voce.id = self.prossimo_id;
+        }
         for voce in &nuove {
             if let Some(secondi) = voce.durata {
                 self.segno.durate.imposta(&voce.uri, secondi);
@@ -299,8 +330,18 @@ impl Stato {
     }
 
     fn play_pausa(&mut self) {
+        // Si riparte da dove si era rimasti alla chiusura.
+        if let Some((i, secondi)) = self.riprendi.take() {
+            self.corrente = None;
+            self.suona(i);
+            self.salta_a = (secondi > 0).then_some(secondi);
+            return;
+        }
         match self.corrente {
-            None if !self.playlist.is_empty() => self.suona(0),
+            None if !self.playlist.is_empty() => {
+                self.giro.ricomincia();
+                self.suona(0);
+            }
             None => {}
             Some(_) if self.sta_suonando() => {
                 let _ = self.playbin.set_state(gst::State::Paused);
@@ -324,17 +365,47 @@ impl Stato {
         self.tempo.set_label("00:00");
     }
 
+    /// Il brano che segue, secondo "casuale" e "ripeti".
+    fn successivo(&mut self, da: Option<usize>) -> Option<usize> {
+        let ids: Vec<u64> = self.playlist.iter().map(|v| v.id).collect();
+        self.giro.avanti(
+            &ids,
+            da,
+            self.impostazioni.casuale,
+            self.impostazioni.ripeti,
+            |n| glib::random_int_range(0, n as i32) as usize,
+        )
+    }
+
     fn avanti(&mut self) {
-        match self.corrente {
-            Some(i) if i + 1 < self.playlist.len() => self.suona(i + 1),
+        let Some(i) = self.corrente else { return };
+        let id = self.playlist.get(i).map(|v| v.id);
+        match self.successivo(Some(i)) {
+            Some(dopo) => {
+                if let Some(id) = id {
+                    self.giro.ricorda(id);
+                }
+                self.suona(dopo);
+            }
             // Fine della playlist: ci fermiamo e ripartiamo dall'inizio al prossimo play.
-            Some(i) => {
+            None => {
                 self.ferma();
+                self.riprendi = None;
                 self.corrente = None;
                 self.segno.corrente.set(None);
                 self.aggiorna_riga(i);
             }
-            None => {}
+        }
+    }
+
+    /// Un brano che non parte si salta; se non ne parte nessuno, ci si ferma.
+    fn errore(&mut self) {
+        self.errori += 1;
+        if self.errori >= self.playlist.len() {
+            self.errori = 0;
+            self.ferma();
+        } else {
+            self.avanti();
         }
     }
 
@@ -343,10 +414,17 @@ impl Stato {
     fn indietro(&mut self) {
         let Some(i) = self.corrente else { return };
         let posizione = self.playbin.query_position::<gst::ClockTime>();
-        if i == 0 || posizione.is_some_and(|p| p.seconds() > 3) {
+        if posizione.is_some_and(|p| p.seconds() > 3) {
             self.vai_a(0.0);
-        } else {
-            self.suona(i - 1);
+            return;
+        }
+        let ids: Vec<u64> = self.playlist.iter().map(|v| v.id).collect();
+        match self
+            .giro
+            .indietro(&ids, i, self.impostazioni.casuale, self.impostazioni.ripeti)
+        {
+            Some(prima) => self.suona(prima),
+            None => self.vai_a(0.0),
         }
     }
 
@@ -368,10 +446,166 @@ impl Stato {
         }
     }
 
+    /// Riscrive le righe da `da` a `a` (escluso) senza far saltare lo scorrimento.
+    fn ridisegna(&self, da: usize, quante_prima: usize, a: usize) {
+        let scorrimento = self.vista.vadjustment();
+        let dove = scorrimento.as_ref().map(|s| s.value());
+        let righe = self.righe(da);
+        self.elenco
+            .splice(da as u32, quante_prima as u32, &righe[..a - da]);
+        if let (Some(s), Some(dove)) = (scorrimento, dove) {
+            glib::idle_add_local_once(move || s.set_value(dove));
+        }
+    }
+
+    /// Il numero davanti al titolo nel display segue il brano se cambia posto.
+    fn rinumera_titolo(&self) {
+        let Some(i) = self.corrente else { return };
+        let testo = self.titolo.label();
+        if let Some((_, nome)) = testo.split_once(". ") {
+            self.titolo.set_label(&format!("{}. {nome}", i + 1));
+        }
+    }
+
+    /// Toglie la voce `i` da playlist e griglia (il file non si tocca).
+    /// Non decide cosa suonare: se era quella in corso, `corrente` resta vuoto.
+    fn rimuovi_voce(&mut self, i: usize) {
+        let prima = self.playlist.len();
+        self.playlist.remove(i);
+        self.corrente = match self.corrente {
+            Some(c) if c == i => None,
+            Some(c) if c > i => Some(c - 1),
+            altro => altro,
+        };
+        self.segno.corrente.set(self.corrente.map(|c| c as u32));
+        // Le righe dopo quella tolta cambiano numero: le riscriviamo tutte.
+        self.ridisegna(i, prima - i, self.playlist.len());
+        self.aggiorna_conteggio();
+        self.rinumera_titolo();
+    }
+
+    /// Dopo aver tolto il brano in corso (era in `i`) si passa al successivo.
+    fn dopo_la_rimozione(&mut self, i: usize) {
+        let dopo = if self.impostazioni.casuale {
+            self.successivo(None)
+        } else if i < self.playlist.len() {
+            Some(i)
+        } else if self.impostazioni.ripeti && !self.playlist.is_empty() {
+            Some(0)
+        } else {
+            None
+        };
+        match dopo {
+            Some(dopo) => self.suona(dopo),
+            None => {
+                self.ferma();
+                self.titolo.set_label(t(Testo::TrascinaQui));
+                self.dettagli.set_label("");
+            }
+        }
+    }
+
+    /// "Togli dalla playlist" del tasto destro.
+    fn togli(&mut self, i: usize) {
+        if i >= self.playlist.len() {
+            return;
+        }
+        let era_corrente = self.corrente == Some(i);
+        let suonava = era_corrente && self.sta_suonando();
+        if era_corrente {
+            self.riprendi = None;
+        }
+        self.rimuovi_voce(i);
+        if let Some((r, _)) = &mut self.riprendi {
+            if *r > i {
+                *r -= 1;
+            }
+        }
+        if suonava {
+            self.dopo_la_rimozione(i);
+        } else if era_corrente {
+            self.ferma();
+            self.titolo.set_label(t(Testo::TrascinaQui));
+            self.dettagli.set_label("");
+        }
+    }
+
+    /// Trascinando una riga: la voce `da` va al posto della voce `a`.
+    fn sposta(&mut self, da: usize, a: usize) {
+        let n = self.playlist.len();
+        if da == a || da >= n || a >= n {
+            return;
+        }
+        let id = |i: Option<usize>| i.and_then(|i| self.playlist.get(i)).map(|v| v.id);
+        let corrente = id(self.corrente);
+        let da_riprendere = id(self.riprendi.map(|(i, _)| i));
+        let voce = self.playlist.remove(da);
+        self.playlist.insert(a, voce);
+        let posto =
+            |id: Option<u64>| id.and_then(|id| self.playlist.iter().position(|v| v.id == id));
+        self.corrente = posto(corrente);
+        if let (Some(i), Some((r, _))) = (posto(da_riprendere), &mut self.riprendi) {
+            *r = i;
+        }
+        self.segno.corrente.set(self.corrente.map(|c| c as u32));
+        let (primo, ultimo) = (da.min(a), da.max(a));
+        self.ridisegna(primo, ultimo - primo + 1, ultimo + 1);
+        self.rinumera_titolo();
+    }
+
+    /// Salva playlist, brano e punto per la prossima volta.
+    fn salva_sessione(&self) {
+        if !self.impostazioni.riprendi {
+            return;
+        }
+        let secondi = match self.riprendi {
+            Some((_, s)) => s,
+            None if self.qualita.radio => 0,
+            None => self
+                .playbin
+                .query_position::<gst::ClockTime>()
+                .map_or(0, |p| p.seconds()),
+        };
+        let voci = self
+            .playlist
+            .iter()
+            .map(|v| (v, self.segno.durate.nota(&v.uri)));
+        if let Err(e) = sessione::salva(&sessione::percorso(), voci, self.corrente, secondi) {
+            eprintln!("Impossibile salvare la sessione: {e}");
+        }
+    }
+
+    /// Rimette playlist e brano com'erano, senza far partire niente.
+    fn riprendi_sessione(&mut self) {
+        if !self.impostazioni.riprendi || !self.playlist.is_empty() {
+            return;
+        }
+        let Some(s) = sessione::carica(&sessione::percorso()) else {
+            return;
+        };
+        self.estendi(s.voci);
+        let Some(i) = s.corrente else { return };
+        self.corrente = Some(i);
+        self.riprendi = Some((i, s.secondi));
+        self.segno.corrente.set(Some(i as u32));
+        self.aggiorna_riga(i);
+        self.titolo
+            .set_label(&format!("{}. {}", i + 1, self.playlist[i].nome));
+        self.tempo.set_label(&mm_ss(s.secondi));
+        let vista = self.vista.clone();
+        glib::idle_add_local_once(move || {
+            vista.scroll_to(i as u32, None, gtk::ListScrollFlags::NONE, None);
+        });
+    }
+
     /// Sposta nel Cestino il file del brano in corso (si può recuperare dal Cestino),
     /// lo toglie dalla playlist e passa al brano successivo.
     /// Una radio non è un file: la togliamo solo dalla playlist.
     fn cestina_corrente(&mut self) {
+        // Dopo una riapertura il brano è solo segnato, non sta suonando: non si tocca.
+        if self.riprendi.is_some() {
+            return;
+        }
         let Some(i) = self.corrente else { return };
         let file = gio::File::for_uri(&self.playlist[i].uri);
         let nome = self.playlist[i].nome.clone();
@@ -398,20 +632,8 @@ impl Stato {
             }
         }
 
-        self.playlist.remove(i);
-        self.corrente = None;
-        self.segno.corrente.set(None);
-        // Le righe dopo quella tolta cambiano numero: le riscriviamo tutte.
-        self.elenco
-            .splice(i as u32, self.elenco.n_items() - i as u32, &self.righe(i));
-        self.aggiorna_conteggio();
-
-        if i < self.playlist.len() {
-            self.suona(i);
-        } else {
-            self.ferma();
-            self.titolo.set_label(t(Testo::TrascinaQui));
-        }
+        self.rimuovi_voce(i);
+        self.dopo_la_rimozione(i);
         self.avviso(&format!("{} {nome}{da_dove}", t(Testo::SpostatoNelCestino)));
     }
 
@@ -452,6 +674,8 @@ impl Stato {
 
     fn svuota(&mut self) {
         self.ferma();
+        self.riprendi = None;
+        self.giro.ricomincia();
         self.playlist.clear();
         self.elenco.remove_all();
         self.aggiorna_conteggio();
@@ -649,6 +873,7 @@ fn leggi_playlist(file: &gio::File) -> Vec<Voce> {
     let base = file.parent();
     let origine = file.path();
     let voce = |f: gio::File, nome: String, durata: Option<u64>| Voce {
+        id: 0,
         uri: f.uri().to_string(),
         nome,
         durata,
@@ -826,6 +1051,7 @@ fn raccogli(file: &gio::File, risultato: &mut Vec<Voce>) {
         Some(_) if !ESTENSIONI_AUDIO.contains(&est.as_str()) => {}
         // File audio locale, oppure indirizzo di uno stream.
         _ => risultato.push(Voce {
+            id: 0,
             uri: uri.to_string(),
             nome: nome_da_file(file),
             durata: None,
@@ -939,6 +1165,60 @@ fn testo_durata(secondi: Option<u64>) -> String {
     }
 }
 
+/// Tasto destro per togliere il brano, trascinamento per spostarlo. Le celle
+/// chiedono le cose alla finestra con le sue azioni "togli" e "sposta".
+fn gesti_della_riga(cella: &gtk::ColumnViewCell, etichetta: &gtk::Label) {
+    let destro = gtk::GestureClick::new();
+    destro.set_button(gdk::BUTTON_SECONDARY);
+    let c = cella.downgrade();
+    let e = etichetta.downgrade();
+    destro.connect_pressed(move |gesto, _, x, y| {
+        let (Some(cella), Some(etichetta)) = (c.upgrade(), e.upgrade()) else {
+            return;
+        };
+        gesto.set_state(gtk::EventSequenceState::Claimed);
+        let voce = gio::MenuItem::new(Some(t(Testo::Togli)), None);
+        voce.set_action_and_target_value(Some("win.togli"), Some(&cella.position().to_variant()));
+        let modello = gio::Menu::new();
+        modello.append_item(&voce);
+        let menu = gtk::PopoverMenu::from_model(Some(&modello));
+        menu.set_parent(&etichetta);
+        menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        menu.set_has_arrow(false);
+        // Si stacca dopo, quando l'azione scelta è già partita.
+        menu.connect_closed(|m| {
+            let m = m.clone();
+            glib::idle_add_local_once(move || m.unparent());
+        });
+        menu.popup();
+    });
+    etichetta.add_controller(destro);
+
+    let presa = gtk::DragSource::new();
+    presa.set_actions(gdk::DragAction::MOVE);
+    let c = cella.downgrade();
+    presa.connect_prepare(move |_, _, _| {
+        let posizione = c.upgrade()?.position();
+        Some(gdk::ContentProvider::for_value(&posizione.to_value()))
+    });
+    etichetta.add_controller(presa);
+
+    let arrivo = gtk::DropTarget::new(u32::static_type(), gdk::DragAction::MOVE);
+    let c = cella.downgrade();
+    let e = etichetta.downgrade();
+    arrivo.connect_drop(move |_, valore, _, _| {
+        let (Some(cella), Some(etichetta), Ok(da)) =
+            (c.upgrade(), e.upgrade(), valore.get::<u32>())
+        else {
+            return false;
+        };
+        etichetta
+            .activate_action("win.sposta", Some(&(da, cella.position()).to_variant()))
+            .is_ok()
+    });
+    etichetta.add_controller(arrivo);
+}
+
 /// Una colonna di testo: `riempi` scrive l'etichetta quando la riga va a vista.
 fn colonna(
     titolo: Option<&str>,
@@ -955,6 +1235,7 @@ fn colonna(
         etichetta.set_xalign(allineamento);
         etichetta.set_ellipsize(gtk::pango::EllipsizeMode::End);
         cella.set_child(Some(&etichetta));
+        gesti_della_riga(cella, &etichetta);
     });
     fabbrica.connect_bind(move |_, oggetto| {
         let cella = oggetto
@@ -1125,6 +1406,18 @@ fn mostra_preferenze(finestra: &gtk::ApplicationWindow, stato: &Rc<RefCell<Stato
     colonna.set_margin_start(18);
     colonna.set_margin_end(18);
     colonna.append(&r2);
+    let (r3, riprendi) = riga(
+        t(Testo::Riprendi),
+        t(Testo::RiprendiSpiegazione),
+        imp.riprendi,
+    );
+    colonna.append(&r3);
+    let s = stato.clone();
+    riprendi.connect_active_notify(move |i| {
+        let mut stato = s.borrow_mut();
+        stato.impostazioni.riprendi = i.is_active();
+        stato.impostazioni.salva();
+    });
     colonna.append(&riga_lingua(stato));
 
     let s = stato.clone();
@@ -1230,6 +1523,60 @@ fn azioni_lettore(finestra: &gtk::ApplicationWindow, stato: &Rc<RefCell<Stato>>)
     }
 }
 
+/// Casuale, ripeti, e le richieste delle righe della griglia (togli, sposta).
+fn azioni_playlist(finestra: &gtk::ApplicationWindow, stato: &Rc<RefCell<Stato>>) {
+    let (casuale, ripeti) = {
+        let s = stato.borrow();
+        (s.impostazioni.casuale, s.impostazioni.ripeti)
+    };
+    for (nome, acceso) in [("casuale", casuale), ("ripeti", ripeti)] {
+        let azione = gio::SimpleAction::new_stateful(nome, None, &acceso.to_variant());
+        let (w, s) = (finestra.clone(), stato.clone());
+        azione.connect_activate(move |azione, _| {
+            if sta_scrivendo(&w) {
+                return;
+            }
+            let acceso = !azione
+                .state()
+                .and_then(|v| v.get::<bool>())
+                .unwrap_or(false);
+            azione.set_state(&acceso.to_variant());
+            let mut stato = s.borrow_mut();
+            if nome == "casuale" {
+                stato.impostazioni.casuale = acceso;
+                // Il giro casuale comincia dal brano in corso.
+                stato.giro.ricomincia();
+                if let Some(id) = stato.corrente.map(|i| stato.playlist[i].id) {
+                    stato.giro.segna(id);
+                }
+            } else {
+                stato.impostazioni.ripeti = acceso;
+            }
+            stato.impostazioni.salva();
+        });
+        finestra.add_action(&azione);
+    }
+
+    let togli = gio::SimpleAction::new("togli", Some(glib::VariantTy::UINT32));
+    let s = stato.clone();
+    togli.connect_activate(move |_, v| {
+        if let Some(i) = v.and_then(|v| v.get::<u32>()) {
+            s.borrow_mut().togli(i as usize);
+        }
+    });
+    finestra.add_action(&togli);
+
+    let tipo = <(u32, u32)>::static_variant_type();
+    let sposta = gio::SimpleAction::new("sposta", Some(&tipo));
+    let s = stato.clone();
+    sposta.connect_activate(move |_, v| {
+        if let Some((da, a)) = v.and_then(|v| v.get::<(u32, u32)>()) {
+            s.borrow_mut().sposta(da as usize, a as usize);
+        }
+    });
+    finestra.add_action(&sposta);
+}
+
 /// Il pulsante con il menu: Preferenze e Informazioni.
 fn pulsante_menu(finestra: &gtk::ApplicationWindow, stato: &Rc<RefCell<Stato>>) -> gtk::MenuButton {
     let preferenze = gio::SimpleAction::new("preferenze", None);
@@ -1305,6 +1652,7 @@ fn pulsante_menu(finestra: &gtk::ApplicationWindow, stato: &Rc<RefCell<Stato>>) 
     modello.append_section(None, &file);
     let brano = gio::Menu::new();
     brano.append(Some(t(Testo::SaltaAlBrano)), Some("win.salta"));
+    brano.append(Some(t(Testo::InfoBrano)), Some("win.info"));
     brano.append(Some(t(Testo::Cestina)), Some("win.cestina"));
     modello.append_section(None, &brano);
     let generale = gio::Menu::new();
@@ -1356,7 +1704,19 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
 
     let display = gtk::Box::new(gtk::Orientation::Vertical, 2);
     display.add_css_class("display");
-    display.append(&tempo);
+    // Accanto al tempo, in piccolo, le informazioni sul brano (Ctrl+I).
+    let informa = gtk::Button::from_icon_name("help-about-symbolic");
+    informa.set_tooltip_text(Some(&format!("{} (Ctrl+I)", t(Testo::InfoBrano))));
+    informa.set_action_name(Some("win.info"));
+    informa.add_css_class("flat");
+    informa.add_css_class("info-brano");
+    informa.set_halign(gtk::Align::End);
+    informa.set_valign(gtk::Align::Start);
+    tempo.set_hexpand(true);
+    let in_cima = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    in_cima.append(&tempo);
+    in_cima.append(&informa);
+    display.append(&in_cima);
     display.append(&titolo);
     display.append(&dettagli);
     let vu = vumeter::VuMeter::new();
@@ -1414,6 +1774,11 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
         volume: volume.clone(),
         dettagli,
         vu: vu.clone(),
+        giro: ordine::Giro::default(),
+        prossimo_id: 0,
+        errori: 0,
+        riprendi: None,
+        salta_a: None,
         qualita: Qualita::default(),
         impostazioni,
         elenco: elenco.clone(),
@@ -1449,10 +1814,33 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
     contenuto.set_margin_start(8);
     contenuto.set_margin_end(8);
     contenuto.append(&display);
-    contenuto.append(&barra);
+    barra.set_hexpand(true);
+    let riga_barra = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    riga_barra.append(&barra);
+    for (azione, icona, nome) in [
+        (
+            "win.casuale",
+            "media-playlist-shuffle-symbolic",
+            format!("{} (S)", t(Testo::Casuale)),
+        ),
+        (
+            "win.ripeti",
+            "media-playlist-repeat-symbolic",
+            format!("{} (R)", t(Testo::Ripeti)),
+        ),
+    ] {
+        let b = gtk::ToggleButton::new();
+        b.set_icon_name(icona);
+        b.set_tooltip_text(Some(&nome));
+        b.add_css_class("flat");
+        b.set_action_name(Some(azione));
+        riga_barra.append(&b);
+    }
+    contenuto.append(&riga_barra);
     contenuto.append(&comandi);
     contenuto.append(&tendina);
 
+    let informazioni_brano = gio::SimpleAction::new("info", None);
     let finestra = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Rustabile")
@@ -1461,12 +1849,21 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
         .build();
     comandi.append(&pulsante_menu(&finestra, &stato));
     azioni_lettore(&finestra, &stato);
+    azioni_playlist(&finestra, &stato);
+    let (w, s) = (finestra.clone(), stato.clone());
+    informazioni_brano.connect_activate(move |_, _| info::mostra(&w, &s.borrow()));
+    finestra.add_action(&informazioni_brano);
 
     // Niente "Ingrandisci": un mini lettore a tutto schermo non ha senso.
     // La barra del titolo mostra solo Riduci e Chiudi, qualunque sia l'impostazione
     // di GNOME; e se lo si ingrandisce lo stesso (doppio clic, Super+Su) torna com'era.
     let barra_titolo = gtk::HeaderBar::new();
     barra_titolo.set_decoration_layout(Some(":minimize,close"));
+    // L'icona di Rustabile in alto a sinistra.
+    let icona = gtk::Image::from_icon_name(APP_ID);
+    icona.set_pixel_size(20);
+    icona.set_margin_start(4);
+    barra_titolo.pack_start(&icona);
     finestra.set_titlebar(Some(&barra_titolo));
     finestra.connect_maximized_notify(|w| {
         if w.is_maximized() {
@@ -1501,9 +1898,19 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
         .add_watch_local(move |_, messaggio| {
             match messaggio.view() {
                 gst::MessageView::Eos(..) => s.borrow_mut().avanti(),
+                // Il brano è pronto: ora si può saltare al punto di prima.
+                gst::MessageView::AsyncDone(..) => {
+                    let mut stato = s.borrow_mut();
+                    stato.errori = 0;
+                    if let Some(secondi) = stato.salta_a.take() {
+                        if !stato.qualita.radio {
+                            stato.vai_a(secondi as f64);
+                        }
+                    }
+                }
                 gst::MessageView::Error(errore) => {
                     eprintln!("Errore di riproduzione: {}", errore.error());
-                    s.borrow_mut().avanti();
+                    s.borrow_mut().errore();
                 }
                 gst::MessageView::Tag(tag) => s.borrow_mut().mostra_tag(&tag.tags()),
                 gst::MessageView::Element(e) => {
@@ -1593,9 +2000,20 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
         glib::ControlFlow::Continue
     });
 
-    // Alla chiusura fermiamo l'audio e ricordiamo il volume.
+    // La sessione si salva anche ogni tanto: allo spegnimento la finestra può non chiudersi.
+    let s = stato.clone();
+    glib::timeout_add_seconds_local(15, move || {
+        let stato = s.borrow();
+        if stato.sta_suonando() {
+            stato.salva_sessione();
+        }
+        glib::ControlFlow::Continue
+    });
+
+    // Alla chiusura fermiamo l'audio e ricordiamo volume e sessione.
     let s = stato.clone();
     finestra.connect_close_request(move |_| {
+        s.borrow().salva_sessione();
         let _ = playbin.set_state(gst::State::Null);
         let mut stato = s.borrow_mut();
         stato.impostazioni.volume = volume.value();
@@ -1658,11 +2076,14 @@ fn main() -> glib::ExitCode {
         // Canc: sposta nel Cestino il brano in corso.
         app.set_accels_for_action("win.cestina", &["Delete"]);
         app.set_accels_for_action("win.salta", &["j", "<Control>j"]);
+        app.set_accels_for_action("win.info", &["<Control>i"]);
         app.set_accels_for_action("win.apri_cartella", &["<Control>o"]);
         app.set_accels_for_action("win.salva_playlist", &["<Control>s"]);
         // Comandi del lettore: scorciatoie comuni dei lettori GNOME, tasti multimediali
         // della tastiera e, per nostalgia, i tasti dei vecchi lettori (Z X C V B).
         for (azione, tasti) in [
+            ("win.casuale", &["s"][..]),
+            ("win.ripeti", &["r"][..]),
             (
                 "win.play_pausa",
                 &[
@@ -1701,7 +2122,13 @@ fn main() -> glib::ExitCode {
     };
 
     let o = ottieni.clone();
-    app.connect_activate(move |app| o(app).0.present());
+    // Aperto senza file: si ritrova la sessione di prima. Con i file no:
+    // chi fa doppio clic su un brano vuole quello.
+    app.connect_activate(move |app| {
+        let (w, stato) = o(app);
+        stato.borrow_mut().riprendi_sessione();
+        w.present();
+    });
 
     // Aprire file da fuori (doppio clic in Nautilus): li accodiamo e suona subito il primo.
     app.connect_open(move |app, file, _| {

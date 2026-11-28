@@ -11,6 +11,10 @@ Un mini lettore musicale per GNOME, scritto in Rust: le funzioni di base dei let
 - **Canc** (o menu ☰ → "Sposta il brano nel Cestino"): il file del brano in corso va nel Cestino (si recupera da lì), esce dalla playlist e parte il successivo. Se il brano arrivava da una playlist `.m3u`/`.pls` sul disco e quel file è scrivibile, ne toglie anche la riga (con il suo titolo); se non è scrivibile, la playlist resta com'è. Per le radio, le toglie solo dalla playlist di Rustabile.
 - **Salta al brano** (J, o menu ☰): scrivi una o più parole del titolo, scegli con le frecce e premi Invio; Esc chiude.
 - **VU meter** nel display: due barre, canale sinistro e destro, con il segno del picco.
+- **Casuale** e **ripeti la playlist** (pulsanti accanto alla barra, o S e R). In casuale non ripete un brano finché non li ha suonati tutti, e "indietro" ripercorre la strada fatta.
+- **Riprendi dove eri**: riaprendo senza file ritrovi playlist, brano e punto (si spegne nelle Preferenze).
+- **Tasto destro** su un brano per toglierlo dalla playlist (il file resta), **trascinalo** per spostarlo.
+- **Informazioni sul brano** (Ctrl+I, o la piccola "i" nel display): file, audio, tutti i tag e la copertina (quella dentro il file, o `cover.jpg`/`folder.jpg` nella stessa cartella).
 - Play / pausa, stop, avanti, indietro (se il brano è avanti più di 3 secondi ricomincia), barra di avanzamento, volume.
 - Interfaccia in italiano, inglese, tedesco, spagnolo e francese: segue la lingua del desktop, oppure si sceglie nelle Preferenze. Per provarne una al volo: `RUSTABILE_LINGUA=fr rustabile`.
 - GTK4 puro, quindi prende il tema di GNOME; l'audio passa da GStreamer, lo stesso motore degli altri lettori di GNOME.
@@ -28,6 +32,8 @@ Formati: quelli che GStreamer sa leggere sul sistema (MP3, FLAC, Ogg, Opus, M4A/
 | Volume su / giù | Ctrl+↑ / Ctrl+↓ |
 | Apri cartella… / Salva playlist… | Ctrl+O / Ctrl+S |
 | Salta al brano | J, Ctrl+J |
+| Informazioni sul brano | Ctrl+I |
+| Casuale / ripeti la playlist | S / R |
 | Sposta il brano nel Cestino | Canc |
 | Come i lettori di una volta | Z indietro · X play · C pausa · V stop · B avanti |
 
@@ -58,8 +64,6 @@ Con `./installa.sh --predefinito` diventa anche il lettore predefinito per i fil
 ## Idee per farlo crescere
 
 - Leggere titolo, artista e copertina dai tag (il crate `lofty`, già usato per le durate) invece di usare il nome del file.
-- Riordinare e togliere brani dalla playlist.
-- Aprire i file passati da riga di comando o con "Apri con" di Nautilus (`ApplicationFlags::HANDLES_OPEN`).
 - Comandi multimediali di GNOME e tasti della tastiera anche a finestra non attiva, via MPRIS (crate `mpris-server`).
 - Ripetizione e ordine casuale.
 

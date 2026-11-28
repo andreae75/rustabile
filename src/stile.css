@@ -39,3 +39,20 @@
   background-color: @theme_selected_bg_color;
   color: @theme_selected_fg_color;
 }
+
+/* La piccola "i" nel display. */
+.display .info-brano {
+  min-width: 0;
+  min-height: 0;
+  padding: 1px;
+  color: #5cf07a;
+  opacity: 0.6;
+}
+
+.display .info-brano:hover {
+  opacity: 1;
+}
+
+.display .info-brano image {
+  -gtk-icon-size: 13px;
+}
