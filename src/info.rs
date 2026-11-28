@@ -10,6 +10,11 @@ use crate::{Stato, canali, khz, testo_durata};
 
 type Righe = Vec<(String, String)>;
 
+thread_local! {
+    /// La finestra aperta, se c'è: Ctrl+I la apre e la richiude.
+    static APERTA: glib::WeakRef<gtk::Window> = glib::WeakRef::new();
+}
+
 /// "TrackTitle" → "Track Title".
 fn spaziato(nome: &str) -> String {
     let mut testo = String::new();
@@ -98,6 +103,10 @@ fn dal_file(percorso: &std::path::Path, righe: &mut Righe) -> Option<Vec<u8>> {
 
 /// Apre la finestra con le informazioni sul brano in corso.
 pub fn mostra(genitore: &gtk::ApplicationWindow, stato: &Stato) {
+    if let Some(aperta) = APERTA.with(|a| a.upgrade()).filter(|w| w.is_visible()) {
+        aperta.close();
+        return;
+    }
     let Some(voce) = stato.corrente.and_then(|i| stato.playlist.get(i)) else {
         return;
     };
@@ -184,11 +193,13 @@ pub fn mostra(genitore: &gtk::ApplicationWindow, stato: &Stato) {
         .default_height(alta)
         .child(&scorrimento)
         .build();
-    // Esc chiude.
+    // Esc chiude, e anche di nuovo Ctrl+I.
     let tasti = gtk::EventControllerKey::new();
     let w = finestra.clone();
-    tasti.connect_key_pressed(move |_, tasto, _, _| {
-        if tasto == gtk::gdk::Key::Escape {
+    tasti.connect_key_pressed(move |_, tasto, _, modificatori| {
+        let ctrl_i = modificatori.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+            && matches!(tasto, gtk::gdk::Key::i | gtk::gdk::Key::I);
+        if tasto == gtk::gdk::Key::Escape || ctrl_i {
             w.close();
             glib::Propagation::Stop
         } else {
@@ -196,6 +207,7 @@ pub fn mostra(genitore: &gtk::ApplicationWindow, stato: &Stato) {
         }
     });
     finestra.add_controller(tasti);
+    APERTA.with(|a| a.set(Some(&finestra)));
     finestra.present();
 }
 

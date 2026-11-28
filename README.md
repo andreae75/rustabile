@@ -32,7 +32,7 @@ Formati: quelli che GStreamer sa leggere sul sistema (MP3, FLAC, Ogg, Opus, M4A/
 | Volume su / giù | Ctrl+↑ / Ctrl+↓ |
 | Apri cartella… / Salva playlist… | Ctrl+O / Ctrl+S |
 | Salta al brano | J, Ctrl+J |
-| Informazioni sul brano | Ctrl+I |
+| Informazioni sul brano (apre e chiude) | Ctrl+I |
 | Casuale / ripeti la playlist | S / R |
 | Sposta il brano nel Cestino | Canc |
 | Come i lettori di una volta | Z indietro · X play · C pausa · V stop · B avanti |
