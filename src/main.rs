@@ -11,6 +11,7 @@ use std::time::Duration;
 
 mod durate;
 mod lingua;
+mod salta;
 
 use gst::prelude::*;
 use gtk::prelude::*;
@@ -1247,6 +1248,16 @@ fn pulsante_menu(finestra: &gtk::ApplicationWindow, stato: &Rc<RefCell<Stato>>) 
     });
     finestra.add_action(&cestina);
 
+    // Salta al brano, come il tasto J di Winamp.
+    let salta = gio::SimpleAction::new("salta", None);
+    let (w, s) = (finestra.clone(), stato.clone());
+    salta.connect_activate(move |_, _| {
+        if !sta_scrivendo(&w) {
+            salta::mostra(&w, &s);
+        }
+    });
+    finestra.add_action(&salta);
+
     // Apri cartella… e Salva playlist…: finestre di scelta file di GNOME.
     let apri = gio::SimpleAction::new("apri_cartella", None);
     let (w, s) = (finestra.clone(), stato.clone());
@@ -1287,6 +1298,7 @@ fn pulsante_menu(finestra: &gtk::ApplicationWindow, stato: &Rc<RefCell<Stato>>) 
     file.append(Some(t(Testo::SalvaPlaylist)), Some("win.salva_playlist"));
     modello.append_section(None, &file);
     let brano = gio::Menu::new();
+    brano.append(Some(t(Testo::SaltaAlBrano)), Some("win.salta"));
     brano.append(Some(t(Testo::Cestina)), Some("win.cestina"));
     modello.append_section(None, &brano);
     let generale = gio::Menu::new();
@@ -1613,6 +1625,7 @@ fn main() -> glib::ExitCode {
         carica_stile();
         // Canc: sposta nel Cestino il brano in corso.
         app.set_accels_for_action("win.cestina", &["Delete"]);
+        app.set_accels_for_action("win.salta", &["j", "<Control>j"]);
         app.set_accels_for_action("win.apri_cartella", &["<Control>o"]);
         app.set_accels_for_action("win.salva_playlist", &["<Control>s"]);
         // Comandi del lettore: scorciatoie comuni dei lettori GNOME, tasti multimediali

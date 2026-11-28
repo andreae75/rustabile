@@ -61,6 +61,7 @@ pub enum Testo {
     Svuota,
     ColonnaTitolo,
     ColonnaDurata,
+    SaltaAlBrano,
     PlaylistVuota,
     MostraPlaylist,
     Indietro,
@@ -142,6 +143,13 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Dauer",
             Es => "Duración",
             Fr => "Durée",
+        },
+        SaltaAlBrano => match l {
+            It => "Salta al brano",
+            En => "Jump to track",
+            De => "Zu Titel springen",
+            Es => "Saltar a la pista",
+            Fr => "Aller au titre",
         },
         PlaylistVuota => match l {
             It => "Playlist vuota",
