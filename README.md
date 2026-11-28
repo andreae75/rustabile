@@ -10,6 +10,7 @@ Un mini lettore musicale per GNOME, scritto in Rust: le funzioni di base dei let
 - Raccolte di radio per genere: incolla nel pulsante radio, o trascina dal browser, il link "raw" di una playlist come quelle di [m3u-radio-music-playlists](https://github.com/junguler/m3u-radio-music-playlists).
 - **Canc** (o menu ☰ → "Sposta il brano nel Cestino"): il file del brano in corso va nel Cestino (si recupera da lì), esce dalla playlist e parte il successivo. Se il brano arrivava da una playlist `.m3u`/`.pls` sul disco e quel file è scrivibile, ne toglie anche la riga (con il suo titolo); se non è scrivibile, la playlist resta com'è. Per le radio, le toglie solo dalla playlist di Rustabile.
 - **Salta al brano** (J, o menu ☰): scrivi una o più parole del titolo, scegli con le frecce e premi Invio; Esc chiude.
+- **VU meter** nel display: due barre, canale sinistro e destro, con il segno del picco.
 - Play / pausa, stop, avanti, indietro (se il brano è avanti più di 3 secondi ricomincia), barra di avanzamento, volume.
 - Interfaccia in italiano, inglese, tedesco, spagnolo e francese: segue la lingua del desktop, oppure si sceglie nelle Preferenze. Per provarne una al volo: `RUSTABILE_LINGUA=fr rustabile`.
 - GTK4 puro, quindi prende il tema di GNOME; l'audio passa da GStreamer, lo stesso motore degli altri lettori di GNOME.
@@ -34,7 +35,7 @@ Valgono quando la finestra di Rustabile è attiva; mentre scrivi in un campo di 
 
 ## Compilare
 
-Servono Rust e le librerie di sviluppo di GTK4 e GStreamer. Su Ubuntu:
+Servono Rust e le librerie di sviluppo di GTK4 e GStreamer (per il VU meter anche `gstreamer1.0-plugins-good`, di solito già presente). Su Ubuntu:
 
 ```bash
 sudo apt install libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev

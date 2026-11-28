@@ -12,6 +12,7 @@ use std::time::Duration;
 mod durate;
 mod lingua;
 mod salta;
+mod vumeter;
 
 use gst::prelude::*;
 use gtk::prelude::*;
@@ -52,6 +53,8 @@ struct Stato {
     volume: gtk::Scale,
     /// Riga piccola con formato e qualità: "FLAC · 16 bit · 44,1 kHz · stereo · 912 kbps".
     dettagli: gtk::Label,
+    /// Le due barre dei livelli, sinistro e destro.
+    vu: vumeter::VuMeter,
     qualita: Qualita,
     impostazioni: Impostazioni,
     /// Il pannello playlist: una griglia (numero, titolo, durata) su questo elenco.
@@ -196,6 +199,7 @@ impl Stato {
             return;
         };
         let _ = self.playbin.set_state(gst::State::Null);
+        self.vu.dimentica();
         self.playbin.set_property("uri", voce.uri.as_str());
         let _ = self.playbin.set_state(gst::State::Playing);
 
@@ -313,6 +317,7 @@ impl Stato {
 
     fn ferma(&mut self) {
         let _ = self.playbin.set_state(gst::State::Null);
+        self.vu.dimentica();
         self.pulsante_play
             .set_icon_name("media-playback-start-symbolic");
         self.barra.set_value(0.0);
@@ -346,6 +351,7 @@ impl Stato {
     }
 
     fn vai_a(&self, secondi: f64) {
+        self.vu.dimentica();
         let destinazione = gst::ClockTime::from_mseconds((secondi * 1000.0) as u64);
         let _ = self.playbin.seek_simple(
             gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
@@ -1353,6 +1359,8 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
     display.append(&tempo);
     display.append(&titolo);
     display.append(&dettagli);
+    let vu = vumeter::VuMeter::new();
+    display.append(vu.widget());
 
     let barra = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
     barra.set_draw_value(false);
@@ -1386,6 +1394,12 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
         .build()
         .expect("GStreamer: manca l'elemento playbin");
     playbin.set_property("volume", volume.value());
+    // Il misuratore di livello sta in mezzo al flusso audio, senza toccarlo.
+    // Se manca (pacchetto gstreamer1.0-plugins-good) si suona lo stesso, senza VU meter.
+    match vumeter::misuratore() {
+        Some(livello) => playbin.set_property("audio-filter", &livello),
+        None => vu.widget().set_visible(false),
+    }
 
     let elenco = gio::ListStore::new::<glib::BoxedAnyObject>();
     let segno = Rc::new(Segno::default());
@@ -1399,6 +1413,7 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
         pulsante_play: pulsante_play.clone(),
         volume: volume.clone(),
         dettagli,
+        vu: vu.clone(),
         qualita: Qualita::default(),
         impostazioni,
         elenco: elenco.clone(),
@@ -1491,6 +1506,11 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
                     s.borrow_mut().avanti();
                 }
                 gst::MessageView::Tag(tag) => s.borrow_mut().mostra_tag(&tag.tags()),
+                gst::MessageView::Element(e) => {
+                    if let Some(dati) = e.structure() {
+                        s.borrow().vu.ricevi(dati);
+                    }
+                }
                 _ => {}
             }
             glib::ControlFlow::Continue
@@ -1558,6 +1578,18 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
         if stato.segno.durate.raccogli() {
             stato.segno.mostra_durate();
         }
+        glib::ControlFlow::Continue
+    });
+
+    // Il VU meter si muove più spesso del resto, circa 30 volte al secondo.
+    let s = stato.clone();
+    glib::timeout_add_local(Duration::from_millis(33), move || {
+        let stato = s.borrow();
+        let posizione = stato
+            .sta_suonando()
+            .then(|| stato.playbin.query_position::<gst::ClockTime>())
+            .flatten();
+        stato.vu.aggiorna(posizione);
         glib::ControlFlow::Continue
     });
 
