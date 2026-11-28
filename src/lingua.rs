@@ -1,9 +1,10 @@
-//! Traduzioni dell'interfaccia: italiano, inglese, tedesco, spagnolo, francese.
+//! Traduzioni dell'interfaccia: italiano, inglese, tedesco, spagnolo, francese,
+//! portoghese.
 //!
 //! Per un programma piccolo basta una tabella nel codice: niente file .po da
 //! installare. La lingua si sceglie da quella del desktop (variabili LANGUAGE,
 //! LC_ALL, LANG lette da GLib), a meno che nelle Preferenze se ne sia scelta una;
-//! se non è una delle cinque si usa l'inglese.
+//! se non è una delle sei si usa l'inglese.
 //! Per provarne un'altra: `RUSTABILE_LINGUA=de rustabile`.
 
 use std::sync::OnceLock;
@@ -15,6 +16,7 @@ pub enum Lingua {
     De,
     Es,
     Fr,
+    Pt,
 }
 
 impl Lingua {
@@ -25,6 +27,7 @@ impl Lingua {
             "de" => Some(Lingua::De),
             "es" => Some(Lingua::Es),
             "fr" => Some(Lingua::Fr),
+            "pt" => Some(Lingua::Pt),
             _ => None,
         }
     }
@@ -113,6 +116,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Musik, Ordner oder Wiedergabelisten hierher ziehen",
             Es => "Arrastra aquí música, carpetas o listas",
             Fr => "Déposez ici musique, dossiers ou listes de lecture",
+            Pt => "Arraste para aqui música, pastas ou listas",
         },
         IndirizzoRadio => match l {
             It => "https://… indirizzo della radio",
@@ -120,6 +124,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "https://… Adresse des Radiosenders",
             Es => "https://… dirección de la radio",
             Fr => "https://… adresse de la radio",
+            Pt => "https://… endereço da rádio",
         },
         Ascolta => match l {
             It => "Ascolta",
@@ -127,6 +132,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Anhören",
             Es => "Escuchar",
             Fr => "Écouter",
+            Pt => "Ouvir",
         },
         AggiungiRadio => match l {
             It => "Aggiungi una radio",
@@ -134,6 +140,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Radiosender hinzufügen",
             Es => "Añadir una radio",
             Fr => "Ajouter une radio",
+            Pt => "Adicionar uma rádio",
         },
         Svuota => match l {
             It => "Svuota",
@@ -141,6 +148,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Leeren",
             Es => "Vaciar",
             Fr => "Vider",
+            Pt => "Limpar",
         },
         ColonnaTitolo => match l {
             It => "Titolo",
@@ -148,6 +156,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Titel",
             Es => "Título",
             Fr => "Titre",
+            Pt => "Título",
         },
         ColonnaDurata => match l {
             It => "Durata",
@@ -155,6 +164,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Dauer",
             Es => "Duración",
             Fr => "Durée",
+            Pt => "Duração",
         },
         SaltaAlBrano => match l {
             It => "Salta al brano",
@@ -162,6 +172,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Zu Titel springen",
             Es => "Saltar a la pista",
             Fr => "Aller au titre",
+            Pt => "Saltar para a faixa",
         },
         Casuale => match l {
             It => "Casuale",
@@ -169,6 +180,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Zufallswiedergabe",
             Es => "Aleatorio",
             Fr => "Aléatoire",
+            Pt => "Aleatório",
         },
         Ripeti => match l {
             It => "Ripeti la playlist",
@@ -176,6 +188,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Wiedergabeliste wiederholen",
             Es => "Repetir la lista",
             Fr => "Répéter la liste",
+            Pt => "Repetir a lista",
         },
         Togli => match l {
             It => "Togli dalla playlist",
@@ -183,6 +196,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Aus der Wiedergabeliste entfernen",
             Es => "Quitar de la lista",
             Fr => "Retirer de la liste",
+            Pt => "Remover da lista",
         },
         Riprendi => match l {
             It => "Riprendi dove eri",
@@ -190,6 +204,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Dort weitermachen",
             Es => "Continuar donde estabas",
             Fr => "Reprendre où vous étiez",
+            Pt => "Continuar onde estava",
         },
         RiprendiSpiegazione => match l {
             It => "Alla riapertura ritrovi playlist, brano e punto",
@@ -197,6 +212,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Beim Öffnen Liste, Titel und Stelle wiederherstellen",
             Es => "Al abrir, la misma lista, pista y posición",
             Fr => "À l'ouverture, même liste, même titre et même position",
+            Pt => "Ao abrir, a mesma lista, faixa e posição",
         },
         InfoBrano => match l {
             It => "Informazioni sul brano",
@@ -204,6 +220,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Titelinformationen",
             Es => "Información de la pista",
             Fr => "Informations sur le titre",
+            Pt => "Informações da faixa",
         },
         Dimensione => match l {
             It => "Dimensione",
@@ -211,6 +228,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Größe",
             Es => "Tamaño",
             Fr => "Taille",
+            Pt => "Tamanho",
         },
         Formato => match l {
             It => "Formato",
@@ -218,6 +236,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Format",
             Es => "Formato",
             Fr => "Format",
+            Pt => "Formato",
         },
         Frequenza => match l {
             It => "Frequenza",
@@ -225,6 +244,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Abtastrate",
             Es => "Frecuencia",
             Fr => "Fréquence",
+            Pt => "Frequência",
         },
         Canali => match l {
             It => "Canali",
@@ -232,6 +252,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Kanäle",
             Es => "Canales",
             Fr => "Canaux",
+            Pt => "Canais",
         },
         Stazione => match l {
             It => "Stazione",
@@ -239,6 +260,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Sender",
             Es => "Emisora",
             Fr => "Station",
+            Pt => "Estação",
         },
         InOnda => match l {
             It => "In onda",
@@ -246,6 +268,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Läuft gerade",
             Es => "En el aire",
             Fr => "À l'antenne",
+            Pt => "No ar",
         },
         PlaylistVuota => match l {
             It => "Playlist vuota",
@@ -253,6 +276,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Wiedergabeliste leer",
             Es => "Lista vacía",
             Fr => "Liste vide",
+            Pt => "Lista vazia",
         },
         MostraPlaylist => match l {
             It => "Mostra la playlist",
@@ -260,6 +284,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Wiedergabeliste anzeigen",
             Es => "Mostrar la lista",
             Fr => "Afficher la liste de lecture",
+            Pt => "Mostrar a lista",
         },
         Indietro => match l {
             It => "Indietro",
@@ -267,6 +292,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Zurück",
             Es => "Anterior",
             Fr => "Précédent",
+            Pt => "Anterior",
         },
         PlayPausa => match l {
             It => "Play / Pausa",
@@ -274,6 +300,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Wiedergabe / Pause",
             Es => "Reproducir / Pausa",
             Fr => "Lecture / Pause",
+            Pt => "Reproduzir / Pausa",
         },
         Stop => match l {
             It => "Stop",
@@ -281,6 +308,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Stopp",
             Es => "Detener",
             Fr => "Arrêt",
+            Pt => "Parar",
         },
         Avanti => match l {
             It => "Avanti",
@@ -288,6 +316,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Weiter",
             Es => "Siguiente",
             Fr => "Suivant",
+            Pt => "Seguinte",
         },
         Volume => match l {
             It => "Volume",
@@ -295,6 +324,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Lautstärke",
             Es => "Volumen",
             Fr => "Volume",
+            Pt => "Volume",
         },
         Menu => match l {
             It => "Menu",
@@ -302,6 +332,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Menü",
             Es => "Menú",
             Fr => "Menu",
+            Pt => "Menu",
         },
         Preferenze => match l {
             It => "Preferenze",
@@ -309,6 +340,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Einstellungen",
             Es => "Preferencias",
             Fr => "Préférences",
+            Pt => "Preferências",
         },
         Cestina => match l {
             It => "Sposta il brano nel Cestino",
@@ -316,6 +348,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Titel in den Papierkorb verschieben",
             Es => "Mover la canción a la papelera",
             Fr => "Mettre le morceau à la corbeille",
+            Pt => "Mover a faixa para o lixo",
         },
         SpostatoNelCestino => match l {
             It => "Spostato nel Cestino:",
@@ -323,6 +356,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "In den Papierkorb verschoben:",
             Es => "Movido a la papelera:",
             Fr => "Mis à la corbeille :",
+            Pt => "Movido para o lixo:",
         },
         ErroreCestino => match l {
             It => "Impossibile spostare nel Cestino:",
@@ -330,6 +364,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Verschieben in den Papierkorb nicht möglich:",
             Es => "No se pudo mover a la papelera:",
             Fr => "Impossible de mettre à la corbeille :",
+            Pt => "Não foi possível mover para o lixo:",
         },
         TastoSpazio => match l {
             It => "Spazio",
@@ -337,6 +372,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Leertaste",
             Es => "Espacio",
             Fr => "Espace",
+            Pt => "Espaço",
         },
         ApriCartella => match l {
             It => "Apri cartella…",
@@ -344,6 +380,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Ordner öffnen…",
             Es => "Abrir carpeta…",
             Fr => "Ouvrir un dossier…",
+            Pt => "Abrir pasta…",
         },
         SalvaPlaylist => match l {
             It => "Salva playlist…",
@@ -351,6 +388,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Wiedergabeliste speichern…",
             Es => "Guardar lista…",
             Fr => "Enregistrer la liste…",
+            Pt => "Guardar lista…",
         },
         PlaylistSalvata => match l {
             It => "Playlist salvata:",
@@ -358,6 +396,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Wiedergabeliste gespeichert:",
             Es => "Lista guardada:",
             Fr => "Liste enregistrée :",
+            Pt => "Lista guardada:",
         },
         ErroreSalvataggio => match l {
             It => "Impossibile salvare:",
@@ -365,6 +404,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Speichern nicht möglich:",
             Es => "No se pudo guardar:",
             Fr => "Impossible d'enregistrer :",
+            Pt => "Não foi possível guardar:",
         },
         Informazioni => match l {
             It => "Informazioni su Rustabile",
@@ -372,6 +412,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Über Rustabile",
             Es => "Acerca de Rustabile",
             Fr => "À propos de Rustabile",
+            Pt => "Acerca do Rustabile",
         },
         TrascinaSuona => match l {
             It => "Trascinando, suona subito",
@@ -379,6 +420,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Abgelegte Dateien sofort abspielen",
             Es => "Reproducir al arrastrar",
             Fr => "Lire aussitôt les fichiers déposés",
+            Pt => "Reproduzir ao arrastar",
         },
         TrascinaSuonaSpiegazione => match l {
             It => {
@@ -395,6 +437,9 @@ pub fn t(testo: Testo) -> &'static str {
             }
             Fr => {
                 "Si désactivé, les fichiers déposés sont ajoutés à la fin de la liste sans interrompre le morceau en cours."
+            }
+            Pt => {
+                "Se estiver desligado, os ficheiros arrastados vão para o fim da lista sem interromper a faixa atual."
             }
         },
         Descrizione => match l {
@@ -413,6 +458,9 @@ pub fn t(testo: Testo) -> &'static str {
             Fr => {
                 "Un petit lecteur de musique pour GNOME, simple comme les lecteurs d'antan.\nÉcrit en Rust avec GTK4 et GStreamer."
             }
+            Pt => {
+                "Um pequeno leitor de música para o GNOME, simples como os de antigamente.\nEscrito em Rust com GTK4 e GStreamer."
+            }
         },
         TitoloLingua => match l {
             It => "Lingua",
@@ -420,6 +468,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Sprache",
             Es => "Idioma",
             Fr => "Langue",
+            Pt => "Idioma",
         },
         LinguaAutomatica => match l {
             It => "Automatica",
@@ -427,6 +476,7 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Automatisch",
             Es => "Automático",
             Fr => "Automatique",
+            Pt => "Automático",
         },
         LinguaSpiegazione => match l {
             It => "Vale dalla prossima apertura.",
@@ -434,10 +484,11 @@ pub fn t(testo: Testo) -> &'static str {
             De => "Wirksam ab dem nächsten Start.",
             Es => "Se aplica la próxima vez que abras Rustabile.",
             Fr => "Prend effet au prochain lancement.",
+            Pt => "Tem efeito na próxima vez que abrir o Rustabile.",
         },
         Mono => "mono",
         Stereo => match l {
-            Es => "estéreo",
+            Es | Pt => "estéreo",
             Fr => "stéréo",
             _ => "stereo",
         },
@@ -459,6 +510,8 @@ pub fn brani(n: usize) -> String {
         (Es, n) => format!("{n} canciones"),
         (Fr, 1) => "1 morceau".into(),
         (Fr, n) => format!("{n} morceaux"),
+        (Pt, 1) => "1 faixa".into(),
+        (Pt, n) => format!("{n} faixas"),
     }
 }
 
@@ -470,6 +523,7 @@ pub fn canali_n(n: i32) -> String {
         Lingua::De => format!("{n} Kanäle"),
         Lingua::Es => format!("{n} canales"),
         Lingua::Fr => format!("{n} canaux"),
+        Lingua::Pt => format!("{n} canais"),
     }
 }
 
@@ -482,7 +536,8 @@ mod test {
         assert_eq!(Lingua::da_codice("it_IT.UTF-8"), Some(Lingua::It));
         assert_eq!(Lingua::da_codice("de"), Some(Lingua::De));
         assert_eq!(Lingua::da_codice("fr_CA"), Some(Lingua::Fr));
-        assert_eq!(Lingua::da_codice("pt_BR"), None);
+        assert_eq!(Lingua::da_codice("pt_BR"), Some(Lingua::Pt));
+        assert_eq!(Lingua::da_codice("nl_NL"), None);
         assert_eq!(Lingua::da_codice("C"), None);
     }
 }

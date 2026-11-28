@@ -16,7 +16,7 @@ Un mini lettore musicale per GNOME, scritto in Rust: le funzioni di base dei let
 - **Tasto destro** su un brano per toglierlo dalla playlist (il file resta), **trascinalo** per spostarlo.
 - **Informazioni sul brano** (Ctrl+I, o la piccola "i" nel display): file, audio, tutti i tag e la copertina (quella dentro il file, o `cover.jpg`/`folder.jpg` nella stessa cartella).
 - Play / pausa, stop, avanti, indietro (se il brano è avanti più di 3 secondi ricomincia), barra di avanzamento, volume.
-- Interfaccia in italiano, inglese, tedesco, spagnolo e francese: segue la lingua del desktop, oppure si sceglie nelle Preferenze. Per provarne una al volo: `RUSTABILE_LINGUA=fr rustabile`.
+- Interfaccia in italiano, inglese, tedesco, spagnolo, francese e portoghese: segue la lingua del desktop, oppure si sceglie nelle Preferenze. Per provarne una al volo: `RUSTABILE_LINGUA=fr rustabile`.
 - GTK4 puro, quindi prende il tema di GNOME; l'audio passa da GStreamer, lo stesso motore degli altri lettori di GNOME.
 
 Formati: quelli che GStreamer sa leggere sul sistema (MP3, FLAC, Ogg, Opus, M4A/AAC, WAV…). Le playlist online si leggono tramite GIO, quindi serve `gvfs` (presente di serie su GNOME).
@@ -70,6 +70,10 @@ Con `./installa.sh --predefinito` diventa anche il lettore predefinito per i fil
 ## Icona
 
 L'icona (`data/icons/`) è un disegno originale: un ingranaggio color ruggine con una nota musicale. Richiama Rust senza usarne il logo, che è un marchio della Rust Foundation.
+
+## Come è scritto
+
+Il codice è scritto con l'aiuto di un'intelligenza artificiale (Claude); le scelte sono di una persona.
 
 ## Licenza
 

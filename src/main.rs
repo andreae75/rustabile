@@ -133,7 +133,7 @@ struct Impostazioni {
     ripeti: bool,
     /// Alla riapertura ritrovare playlist, brano e punto.
     riprendi: bool,
-    /// Lingua dell'interfaccia: "auto" (quella del desktop) o "it", "en", "de", "es", "fr".
+    /// Lingua dell'interfaccia: "auto" (quella del desktop) o "it", "en", "de", "es", "fr", "pt".
     lingua: String,
     volume: f64,
 }
@@ -1439,7 +1439,7 @@ fn mostra_preferenze(finestra: &gtk::ApplicationWindow, stato: &Rc<RefCell<Stato
 
 /// Scelta della lingua: "Automatica" segue il desktop. Vale dalla prossima apertura.
 fn riga_lingua(stato: &Rc<RefCell<Stato>>) -> gtk::Box {
-    const CODICI: [&str; 6] = ["auto", "it", "en", "de", "es", "fr"];
+    const CODICI: [&str; 7] = ["auto", "it", "en", "de", "es", "fr", "pt"];
     let nomi = [
         t(Testo::LinguaAutomatica),
         "Italiano",
@@ -1447,6 +1447,7 @@ fn riga_lingua(stato: &Rc<RefCell<Stato>>) -> gtk::Box {
         "Deutsch",
         "Español",
         "Français",
+        "Português",
     ];
     let scelta = gtk::DropDown::from_strings(&nomi);
     let attuale = stato.borrow().impostazioni.lingua.clone();
