@@ -71,6 +71,12 @@ Con `./installa.sh --predefinito` diventa anche il lettore predefinito per i fil
 
 L'icona (`data/icons/`) è un disegno originale: un ingranaggio color ruggine con una nota musicale. Richiama Rust senza usarne il logo, che è un marchio della Rust Foundation.
 
+Per costruire il pacchetto `.deb` (lo trovi in `dist/`, va fatto sulla versione di Debian o Ubuntu a cui è destinato):
+
+```bash
+./pacchetto.sh
+```
+
 ## Come è scritto
 
 Il codice è scritto con l'aiuto di un'intelligenza artificiale (Claude); le scelte sono di una persona.

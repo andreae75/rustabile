@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.andreae75.Rustabile</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Rustabile</name>
+  <summary>A tiny music player for GNOME</summary>
+  <summary xml:lang="it">Un mini lettore musicale per GNOME</summary>
+  <description>
+    <p>Plays files, folders, playlists and internet radio, as simple as the players of the old days.</p>
+    <p xml:lang="it">Suona file, cartelle, playlist e radio, semplice come i lettori di una volta.</p>
+    <p>The code is written with the help of an artificial intelligence.</p>
+    <p xml:lang="it">Il codice è scritto con l'aiuto di un'intelligenza artificiale.</p>
+  </description>
+  <launchable type="desktop-id">io.github.andreae75.Rustabile.desktop</launchable>
+  <developer id="io.github.andreae75">
+    <name>andreae75</name>
+  </developer>
+  <url type="homepage">https://github.com/andreae75/rustabile</url>
+  <url type="bugtracker">https://github.com/andreae75/rustabile/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.15.0" date="2026-11-28"/>
+  </releases>
+</component>
