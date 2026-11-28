@@ -20,3 +20,12 @@
   font-size: 1.4em;
   font-weight: bold;
 }
+
+/* Griglia della playlist: righe basse, come nei lettori di una volta. */
+.playlist listview > row > cell {
+  padding: 3px 6px;
+}
+
+.playlist > header > button {
+  padding: 2px 6px;
+}

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
+mod durate;
 mod lingua;
 
 use gst::prelude::*;
@@ -27,6 +28,8 @@ const ESTENSIONI_PLAYLIST: &[&str] = &["m3u", "m3u8", "pls"];
 struct Voce {
     uri: String,
     nome: String,
+    /// Durata in secondi scritta nella playlist di provenienza, se c'è.
+    durata: Option<u64>,
     /// La playlist locale (.m3u/.pls) da cui arriva, se c'è: cestinando il brano
     /// ne togliamo anche la riga, se il file della playlist è scrivibile.
     origine: Option<std::path::PathBuf>,
@@ -50,9 +53,9 @@ struct Stato {
     dettagli: gtk::Label,
     qualita: Qualita,
     impostazioni: Impostazioni,
-    /// Il pannello playlist: un elenco di testi ("▶ 3. Titolo") mostrato da una ListView.
-    elenco: gtk::StringList,
-    vista: gtk::ListView,
+    /// Il pannello playlist: una griglia (numero, titolo, durata) su questo elenco.
+    elenco: gio::ListStore,
+    vista: gtk::ColumnView,
     segno: Rc<Segno>,
     /// Fino a quando la riga piccola mostra un avviso invece dei dettagli.
     avviso_fino: Option<std::time::Instant>,
@@ -224,29 +227,38 @@ impl Stato {
         self.aggiorna_riga(indice);
         // Scorri l'elenco solo se il brano non è già a vista (per esempio col "avanti"
         // automatico): se l'hai appena cliccato, l'elenco deve restare fermo.
-        if !self.segno.etichette.borrow().contains_key(&(indice as u32)) {
+        if !self.segno.numeri.borrow().contains_key(&(indice as u32)) {
             self.vista
-                .scroll_to(indice as u32, gtk::ListScrollFlags::NONE, None);
+                .scroll_to(indice as u32, None, gtk::ListScrollFlags::NONE, None);
         }
     }
 
-    fn testo_riga(&self, i: usize) -> String {
-        format!("{}. {}", i + 1, self.playlist[i].nome)
+    /// Le righe della griglia per le voci dalla numero `da` in poi.
+    fn righe(&self, da: usize) -> Vec<glib::BoxedAnyObject> {
+        self.playlist[da..]
+            .iter()
+            .map(|v| {
+                glib::BoxedAnyObject::new(Riga {
+                    uri: v.uri.clone(),
+                    nome: v.nome.clone(),
+                })
+            })
+            .collect()
     }
 
     /// Aggiorna il segno ▶ di una riga cambiando solo il testo della sua etichetta.
     /// Non tocchiamo l'elenco: sostituire un elemento farebbe ricreare la riga
-    /// alla ListView, che perde il punto in cui eri e fa saltare la lista.
+    /// alla griglia, che perde il punto in cui eri e fa saltare la lista.
     fn aggiorna_riga(&self, i: usize) {
         let etichetta = self
             .segno
-            .etichette
+            .numeri
             .borrow()
             .get(&(i as u32))
             .and_then(|w| w.upgrade());
-        if let (Some(etichetta), Some(testo)) = (etichetta, self.elenco.string(i as u32)) {
-            etichetta.set_label(&con_segno(
-                &testo,
+        if let Some(etichetta) = etichetta {
+            etichetta.set_label(&numero_o_segno(
+                i as u32,
                 self.segno.corrente.get() == Some(i as u32),
             ));
         }
@@ -255,12 +267,13 @@ impl Stato {
     /// Aggiunge voci in fondo alla playlist (e al pannello), senza farle partire.
     fn estendi(&mut self, nuove: Vec<Voce>) {
         let prima = self.playlist.len();
+        for voce in &nuove {
+            if let Some(secondi) = voce.durata {
+                self.segno.durate.imposta(&voce.uri, secondi);
+            }
+        }
         self.playlist.extend(nuove);
-        let testi: Vec<String> = (prima..self.playlist.len())
-            .map(|i| self.testo_riga(i))
-            .collect();
-        let testi: Vec<&str> = testi.iter().map(String::as_str).collect();
-        self.elenco.splice(prima as u32, 0, &testi);
+        self.elenco.splice(prima as u32, 0, &self.righe(prima));
         self.aggiorna_conteggio();
     }
 
@@ -382,12 +395,8 @@ impl Stato {
         self.corrente = None;
         self.segno.corrente.set(None);
         // Le righe dopo quella tolta cambiano numero: le riscriviamo tutte.
-        let testi: Vec<String> = (i..self.playlist.len())
-            .map(|j| self.testo_riga(j))
-            .collect();
-        let testi: Vec<&str> = testi.iter().map(String::as_str).collect();
         self.elenco
-            .splice(i as u32, self.elenco.n_items() - i as u32, &testi);
+            .splice(i as u32, self.elenco.n_items() - i as u32, &self.righe(i));
         self.aggiorna_conteggio();
 
         if i < self.playlist.len() {
@@ -408,7 +417,8 @@ impl Stato {
                 .path()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| voce.uri.clone());
-            testo.push_str(&format!("#EXTINF:-1,{}\n{dove}\n", voce.nome));
+            let secondi = self.segno.durate.nota(&voce.uri).map_or(-1, |s| s as i64);
+            testo.push_str(&format!("#EXTINF:{secondi},{}\n{dove}\n", voce.nome));
         }
         let esito = match file.path() {
             Some(p) => std::fs::write(&p, testo).map_err(|e| e.to_string()),
@@ -436,7 +446,7 @@ impl Stato {
     fn svuota(&mut self) {
         self.ferma();
         self.playlist.clear();
-        self.elenco.splice(0, self.elenco.n_items(), &[]);
+        self.elenco.remove_all();
         self.aggiorna_conteggio();
         self.corrente = None;
         self.segno.corrente.set(None);
@@ -557,6 +567,12 @@ impl Stato {
         // Le radio a volte dichiarano una durata finta: per loro vale sempre "LIVE".
         match durata.filter(|_| !self.qualita.radio) {
             Some(durata) => {
+                if let Some(voce) = self.corrente.and_then(|i| self.playlist.get(i)) {
+                    if durata.seconds() > 0 {
+                        self.segno.durate.imposta(&voce.uri, durata.seconds());
+                        self.segno.mostra_durate();
+                    }
+                }
                 self.barra.set_sensitive(true);
                 self.barra.set_range(0.0, durata.seconds() as f64);
                 self.barra.set_value(posizione.mseconds() as f64 / 1000.0);
@@ -625,16 +641,20 @@ fn leggi_playlist(file: &gio::File) -> Vec<Voce> {
     let testo = String::from_utf8_lossy(&byte);
     let base = file.parent();
     let origine = file.path();
-    let voce = |f: gio::File, nome: String| Voce {
+    let voce = |f: gio::File, nome: String, durata: Option<u64>| Voce {
         uri: f.uri().to_string(),
         nome,
+        durata,
         origine: origine.clone(),
     };
+    // Nelle playlist -1 (o 0) vuol dire "durata sconosciuta".
+    let secondi = |t: &str| t.trim().parse::<u64>().ok().filter(|s| *s > 0);
 
     let mut voci = Vec::new();
     if estensione(&file.uri()) == "pls" {
         // Formato PLS: File1=..., Title1=...
         let mut titoli = std::collections::HashMap::new();
+        let mut lunghezze = std::collections::HashMap::new();
         let mut indirizzi = Vec::new();
         for riga in testo.lines() {
             if let Some((chiave, valore)) = riga.trim().split_once('=') {
@@ -643,24 +663,30 @@ fn leggi_playlist(file: &gio::File) -> Vec<Voce> {
                     indirizzi.push((n.to_string(), valore.trim().to_string()));
                 } else if let Some(n) = chiave.strip_prefix("title") {
                     titoli.insert(n.to_string(), valore.trim().to_string());
+                } else if let Some(n) = chiave.strip_prefix("length") {
+                    lunghezze.insert(n.to_string(), valore.trim().to_string());
                 }
             }
         }
         for (n, indirizzo) in indirizzi {
             let f = risolvi_voce(base.as_ref(), &indirizzo);
             let nome = titoli.remove(&n).unwrap_or_else(|| nome_da_file(&f));
-            voci.push(voce(f, nome));
+            let durata = lunghezze.get(&n).and_then(|t| secondi(t));
+            voci.push(voce(f, nome, durata));
         }
     } else {
         // Formato M3U: una voce per riga; "#EXTINF:durata,Titolo" dà il nome alla riga dopo.
         let mut prossimo_nome: Option<String> = None;
+        let mut prossima_durata: Option<u64> = None;
         for riga in testo.lines().map(str::trim) {
             if let Some(info) = riga.strip_prefix("#EXTINF:") {
                 prossimo_nome = info.split_once(',').map(|(_, t)| t.trim().to_string());
+                // "123" oppure "123 chiave=valore…" prima della virgola.
+                prossima_durata = info.split([',', ' ']).next().and_then(|t| secondi(t));
             } else if !riga.is_empty() && !riga.starts_with('#') {
                 let f = risolvi_voce(base.as_ref(), riga);
                 let nome = prossimo_nome.take().unwrap_or_else(|| nome_da_file(&f));
-                voci.push(voce(f, nome));
+                voci.push(voce(f, nome, prossima_durata.take()));
             }
         }
     }
@@ -795,6 +821,7 @@ fn raccogli(file: &gio::File, risultato: &mut Vec<Voce>) {
         _ => risultato.push(Voce {
             uri: uri.to_string(),
             nome: nome_da_file(file),
+            durata: None,
             origine: None,
         }),
     }
@@ -853,68 +880,163 @@ fn pulsante_radio(stato: &Rc<RefCell<Stato>>) -> gtk::MenuButton {
     menu
 }
 
-/// Chi suona adesso nel pannello, e le etichette delle righe a vista.
-/// La ListView ricicla poche righe mentre scorri: teniamo traccia di quale
-/// etichetta mostra quale posizione, per aggiornare il segno ▶ senza toccare l'elenco.
+/// Quello che mostra una riga della griglia (il numero è la sua posizione).
+struct Riga {
+    uri: String,
+    nome: String,
+}
+
+type Etichette = RefCell<std::collections::HashMap<u32, glib::WeakRef<gtk::Label>>>;
+
+/// Chi suona adesso nel pannello, le durate conosciute e le etichette a vista.
+/// La griglia ricicla poche righe mentre scorri: teniamo traccia di quale
+/// etichetta mostra quale posizione, per aggiornarla senza toccare l'elenco.
 #[derive(Default)]
 struct Segno {
     corrente: std::cell::Cell<Option<u32>>,
-    etichette: RefCell<std::collections::HashMap<u32, glib::WeakRef<gtk::Label>>>,
+    numeri: Etichette,
+    celle_durata: Etichette,
+    /// L'indirizzo mostrato da ogni cella di durata a vista.
+    uri_a_vista: RefCell<std::collections::HashMap<u32, String>>,
+    durate: durate::Durate,
 }
 
-fn con_segno(testo: &str, corrente: bool) -> String {
-    if corrente {
-        format!("▶ {testo}")
-    } else {
-        format!("   {testo}")
+impl Segno {
+    /// Riscrive le durate delle righe a vista con quello che sappiamo adesso.
+    fn mostra_durate(&self) {
+        let uri = self.uri_a_vista.borrow();
+        for (posizione, etichetta) in self.celle_durata.borrow().iter() {
+            if let (Some(etichetta), Some(uri)) = (etichetta.upgrade(), uri.get(posizione)) {
+                let testo = testo_durata(self.durate.nota(uri));
+                if etichetta.label() != testo {
+                    etichetta.set_label(&testo);
+                }
+            }
+        }
     }
 }
 
-/// La vista dell'elenco: una `ListView` che mostra i testi di `elenco`.
-/// Crea solo le righe visibili, quindi regge anche playlist di migliaia di radio.
-fn crea_vista_playlist(elenco: &gtk::StringList, segno: &Rc<Segno>) -> gtk::ListView {
+fn numero_o_segno(posizione: u32, corrente: bool) -> String {
+    if corrente {
+        "▶".into()
+    } else {
+        (posizione + 1).to_string()
+    }
+}
+
+fn testo_durata(secondi: Option<u64>) -> String {
+    match secondi {
+        Some(s) if s >= 3600 => format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60),
+        Some(s) => format!("{}:{:02}", s / 60, s % 60),
+        None => String::new(),
+    }
+}
+
+/// Una colonna di testo: `riempi` scrive l'etichetta quando la riga va a vista.
+fn colonna(
+    titolo: Option<&str>,
+    allineamento: f32,
+    riempi: impl Fn(u32, &Riga, &gtk::Label) + 'static,
+    libera: impl Fn(&gtk::Label) + 'static,
+) -> gtk::ColumnViewColumn {
     let fabbrica = gtk::SignalListItemFactory::new();
-    fabbrica.connect_setup(|_, oggetto| {
-        let riga = oggetto.downcast_ref::<gtk::ListItem>().expect("ListItem");
+    fabbrica.connect_setup(move |_, oggetto| {
+        let cella = oggetto
+            .downcast_ref::<gtk::ColumnViewCell>()
+            .expect("cella");
         let etichetta = gtk::Label::new(None);
-        etichetta.set_xalign(0.0);
+        etichetta.set_xalign(allineamento);
         etichetta.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        etichetta.set_margin_start(6);
-        etichetta.set_margin_end(6);
-        riga.set_child(Some(&etichetta));
+        cella.set_child(Some(&etichetta));
     });
-    let s = segno.clone();
     fabbrica.connect_bind(move |_, oggetto| {
-        let riga = oggetto.downcast_ref::<gtk::ListItem>().expect("ListItem");
-        let (Some(testo), Some(etichetta)) = (
-            riga.item().and_downcast::<gtk::StringObject>(),
-            riga.child().and_downcast::<gtk::Label>(),
+        let cella = oggetto
+            .downcast_ref::<gtk::ColumnViewCell>()
+            .expect("cella");
+        let (Some(dati), Some(etichetta)) = (
+            cella.item().and_downcast::<glib::BoxedAnyObject>(),
+            cella.child().and_downcast::<gtk::Label>(),
         ) else {
             return;
         };
-        let posizione = riga.position();
-        etichetta.set_label(&con_segno(
-            &testo.string(),
-            s.corrente.get() == Some(posizione),
-        ));
-        s.etichette
-            .borrow_mut()
-            .insert(posizione, etichetta.downgrade());
+        riempi(cella.position(), &dati.borrow::<Riga>(), &etichetta);
     });
-    let s = segno.clone();
     fabbrica.connect_unbind(move |_, oggetto| {
-        let riga = oggetto.downcast_ref::<gtk::ListItem>().expect("ListItem");
-        if let Some(etichetta) = riga.child().and_downcast::<gtk::Label>() {
-            s.etichette
-                .borrow_mut()
-                .retain(|_, w| w.upgrade().as_ref() != Some(&etichetta));
+        let cella = oggetto
+            .downcast_ref::<gtk::ColumnViewCell>()
+            .expect("cella");
+        if let Some(etichetta) = cella.child().and_downcast::<gtk::Label>() {
+            libera(&etichetta);
         }
     });
-    let vista = gtk::ListView::new(
-        Some(gtk::NoSelection::new(Some(elenco.clone()))),
-        Some(fabbrica),
-    );
+    gtk::ColumnViewColumn::new(titolo, Some(fabbrica))
+}
+
+fn dimentica(etichette: &Etichette, etichetta: &gtk::Label) {
+    etichette
+        .borrow_mut()
+        .retain(|_, w| w.upgrade().as_ref() != Some(etichetta));
+}
+
+/// La griglia della playlist: numero, titolo e durata.
+/// Crea solo le righe visibili, quindi regge anche playlist di migliaia di radio;
+/// e solo per quelle va a leggere la durata dal file.
+fn crea_vista_playlist(elenco: &gio::ListStore, segno: &Rc<Segno>) -> gtk::ColumnView {
+    let vista = gtk::ColumnView::new(Some(gtk::NoSelection::new(Some(elenco.clone()))));
     vista.set_single_click_activate(true);
+    vista.set_show_row_separators(true);
+    vista.set_show_column_separators(true);
+    vista.add_css_class("playlist");
+    vista.add_css_class("data-table");
+
+    let (s, s2) = (segno.clone(), segno.clone());
+    let numero = colonna(
+        Some("#"),
+        1.0,
+        move |posizione, _, etichetta| {
+            etichetta.set_label(&numero_o_segno(
+                posizione,
+                s.corrente.get() == Some(posizione),
+            ));
+            s.numeri
+                .borrow_mut()
+                .insert(posizione, etichetta.downgrade());
+        },
+        move |etichetta| dimentica(&s2.numeri, etichetta),
+    );
+    numero.set_fixed_width(52);
+
+    let titolo = colonna(
+        Some(t(Testo::ColonnaTitolo)),
+        0.0,
+        |_, riga, etichetta| {
+            etichetta.set_label(&riga.nome);
+        },
+        |_| {},
+    );
+    titolo.set_expand(true);
+
+    let (s, s2) = (segno.clone(), segno.clone());
+    let durata = colonna(
+        Some(t(Testo::ColonnaDurata)),
+        1.0,
+        move |posizione, riga, etichetta| {
+            s.durate.richiedi(&riga.uri);
+            etichetta.set_label(&testo_durata(s.durate.nota(&riga.uri)));
+            s.uri_a_vista
+                .borrow_mut()
+                .insert(posizione, riga.uri.clone());
+            s.celle_durata
+                .borrow_mut()
+                .insert(posizione, etichetta.downgrade());
+        },
+        move |etichetta| dimentica(&s2.celle_durata, etichetta),
+    );
+    durata.set_fixed_width(68);
+
+    for c in [&numero, &titolo, &durata] {
+        vista.append_column(c);
+    }
     vista
 }
 
@@ -932,6 +1054,8 @@ fn pannello_playlist(stato: &Rc<RefCell<Stato>>) -> gtk::Box {
     let scorrimento = gtk::ScrolledWindow::new();
     scorrimento.set_child(Some(&vista));
     scorrimento.set_hscrollbar_policy(gtk::PolicyType::Never);
+    // La barra ha il suo posto: se passasse sopra l'elenco coprirebbe le durate.
+    scorrimento.set_overlay_scrolling(false);
     scorrimento.set_min_content_height(220);
     scorrimento.set_vexpand(true);
     scorrimento.set_has_frame(true);
@@ -1251,7 +1375,7 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
         .expect("GStreamer: manca l'elemento playbin");
     playbin.set_property("volume", volume.value());
 
-    let elenco = gtk::StringList::new(&[]);
+    let elenco = gio::ListStore::new::<glib::BoxedAnyObject>();
     let segno = Rc::new(Segno::default());
     let stato = Rc::new(RefCell::new(Stato {
         playbin: playbin.clone(),
@@ -1416,7 +1540,12 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
     // --- Timer: aggiorna tempo e barra due volte al secondo -------------------
     let s = stato.clone();
     glib::timeout_add_local(Duration::from_millis(500), move || {
-        s.borrow().aggiorna_tempo();
+        let stato = s.borrow();
+        stato.aggiorna_tempo();
+        // Le durate lette in sottofondo compaiono man mano.
+        if stato.segno.durate.raccogli() {
+            stato.segno.mostra_durate();
+        }
         glib::ControlFlow::Continue
     });
 
@@ -1582,6 +1711,9 @@ mod test {
         raccogli(&gio::File::for_path(d.join("lista.m3u")), &mut voci);
         assert_eq!(voci.len(), 3);
         assert_eq!(voci[0].nome, "Artista - Primo");
+        assert_eq!(voci[0].durata, Some(123));
+        assert_eq!(voci[1].durata, None);
+        assert_eq!(voci[2].durata, None);
         assert!(voci[0].uri.ends_with("album/01%20-%20Uno.mp3"));
         assert_eq!(voci[1].nome, "02 - Due");
         assert_eq!(voci[2].nome, "Radio di prova");
@@ -1683,5 +1815,20 @@ mod test_togli_da_playlist {
         std::fs::set_permissions(&lista, permessi).unwrap();
         assert!(!togli_da_playlist(&lista, &uri(&d, "01 Uno.mp3")));
         assert_eq!(std::fs::read_to_string(&lista).unwrap(), "01 Uno.mp3\n");
+    }
+}
+
+#[cfg(test)]
+mod test_griglia {
+    use super::*;
+
+    #[test]
+    fn testo_di_numero_e_durata() {
+        assert_eq!(numero_o_segno(0, false), "1");
+        assert_eq!(numero_o_segno(0, true), "▶");
+        assert_eq!(testo_durata(None), "");
+        assert_eq!(testo_durata(Some(7)), "0:07");
+        assert_eq!(testo_durata(Some(205)), "3:25");
+        assert_eq!(testo_durata(Some(3723)), "1:02:03");
     }
 }
