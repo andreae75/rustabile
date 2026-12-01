@@ -3,6 +3,8 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use rustabile_nucleo::livelli::{Canale, TACCHE, colore};
+use rustabile_nucleo::ordine::Giro;
 use rustabile_nucleo::voci::{self, percorso, uri_da_percorso};
 use rustabile_nucleo::{Coda, Impostazioni, Qualita, Testo, Voce, lingua, mm_ss, t};
 use windows::Web::Http::HttpClient;
@@ -12,14 +14,18 @@ use windows_reactor::*;
 
 use crate::audio::{Audio, Eventi};
 use crate::icona;
+use crate::primopiano;
 use crate::tasti::{self, Comando};
 use crate::trascina;
 use crate::unica;
+use crate::vu::Livelli;
 
+/// Davanti alla voce di menu quando la scelta è attiva.
+const SEGNO_ACCESO: &str = "✓ ";
 const CODICI_LINGUA: [&str; 6] = ["auto", "it", "en", "de", "es", "fr"];
 const LARGHEZZA: f64 = 480.0;
 // Le altezze delle parti, per fare la finestra grande quanto il contenuto.
-const ALTEZZA_BASE: f64 = 172.0;
+const ALTEZZA_BASE: f64 = 190.0;
 const ALTEZZA_RADIO: f64 = 32.0;
 const ALTEZZA_VOCE: f64 = 32.0;
 const ALTEZZA_PIEDE: f64 = 36.0;
@@ -38,6 +44,8 @@ enum Riquadro {
 #[derive(Clone)]
 pub enum Messaggio {
     Tick,
+    /// Un passo del VU meter, circa 30 volte al secondo mentre suona.
+    Vu,
     Tasto(Comando),
     PlayPausa,
     Ferma,
@@ -64,6 +72,8 @@ pub enum Messaggio {
     ChiudiRiquadro,
     TrascinaSuona(bool),
     Lingua(Option<usize>),
+    Casuale(bool),
+    Ripeti(bool),
 }
 
 struct Rustabile {
@@ -87,6 +97,12 @@ struct Rustabile {
     /// Il volume cambiato si salva al giro successivo del timer.
     da_salvare: bool,
     finestra_pronta: bool,
+    giro: Giro,
+    prossimo_id: u64,
+    /// Errori di riproduzione di fila: con "ripeti" evitano di girare a vuoto.
+    errori: usize,
+    livelli: Livelli,
+    vu_attivo: bool,
     /// File arrivati da fuori, in attesa che ne arrivino altri.
     in_arrivo: Vec<Vec<String>>,
     ultimo_arrivo: Instant,
@@ -140,6 +156,13 @@ impl Rustabile {
         contesto.spawn_background(move |_| Messaggio::Aggiungi(raccogli_tutti(&uri), suona));
     }
 
+    fn timer_vu(contesto: &ComponentContext<Self>) {
+        contesto.spawn_background(|_| {
+            std::thread::sleep(Duration::from_millis(33));
+            Messaggio::Vu
+        });
+    }
+
     fn timer(contesto: &ComponentContext<Self>) {
         contesto.spawn_background(|_| {
             std::thread::sleep(Duration::from_millis(300));
@@ -169,9 +192,10 @@ impl Rustabile {
         let Some(voce) = self.coda.voci.get(indice) else {
             return;
         };
-        let uri = voce.uri.clone();
-        let nome = voce.nome.clone();
+        let (uri, nome, id) = (voce.uri.clone(), voce.nome.clone(), voce.id);
+        self.giro.segna(id);
         self.coda.corrente = Some(indice);
+        self.livelli.dimentica();
         self.titolo = self.coda.testo_riga(indice);
         self.qualita = Qualita::per(&uri);
         self.dettagli.clear();
@@ -185,6 +209,7 @@ impl Rustabile {
 
     fn ferma(&mut self) {
         self.audio.chiudi();
+        self.livelli.dimentica();
         self.posizione = 0.0;
         self.barra = 0.0;
         self.durata = None;
@@ -193,7 +218,10 @@ impl Rustabile {
 
     fn play_pausa(&mut self) {
         match self.coda.corrente {
-            None if !self.coda.voci.is_empty() => self.suona(0),
+            None if !self.coda.voci.is_empty() => {
+                self.giro.ricomincia();
+                self.suona(0);
+            }
             None => {}
             Some(i) if !self.audio.aperto() => self.suona(i),
             Some(_) if self.audio.sta_suonando() => self.audio.pausa(),
@@ -201,13 +229,44 @@ impl Rustabile {
         }
     }
 
+    /// Il brano che segue, secondo "casuale" e "ripeti".
+    fn successivo(&mut self, da: Option<usize>) -> Option<usize> {
+        let ids: Vec<u64> = self.coda.voci.iter().map(|v| v.id).collect();
+        self.giro.avanti(
+            &ids,
+            da,
+            self.impostazioni.casuale,
+            self.impostazioni.ripeti,
+            |n| fastrand::usize(0..n),
+        )
+    }
+
     fn avanti(&mut self) {
-        if let Some(prossima) = self.coda.successiva() {
-            self.suona(prossima);
-        } else if self.coda.corrente.is_some() {
+        let Some(i) = self.coda.corrente else { return };
+        let id = self.coda.voci.get(i).map(|v| v.id);
+        match self.successivo(Some(i)) {
+            Some(dopo) => {
+                if let Some(id) = id {
+                    self.giro.ricorda(id);
+                }
+                self.suona(dopo);
+            }
             // Fine della playlist: ci fermiamo e ripartiamo dall'inizio al prossimo play.
+            None => {
+                self.ferma();
+                self.coda.corrente = None;
+            }
+        }
+    }
+
+    /// Un brano che non parte si salta; se non ne parte nessuno, ci si ferma.
+    fn errore(&mut self) {
+        self.errori += 1;
+        if self.errori >= self.coda.voci.len() {
+            self.errori = 0;
             self.ferma();
-            self.coda.corrente = None;
+        } else {
+            self.avanti();
         }
     }
 
@@ -217,10 +276,17 @@ impl Rustabile {
         let Some(i) = self.coda.corrente else {
             return;
         };
-        if i == 0 || self.audio.posizione() > 3.0 {
+        if self.audio.posizione() > 3.0 {
             self.audio.vai_a(0.0);
-        } else {
-            self.suona(i - 1);
+            return;
+        }
+        let ids: Vec<u64> = self.coda.voci.iter().map(|v| v.id).collect();
+        match self
+            .giro
+            .indietro(&ids, i, self.impostazioni.casuale, self.impostazioni.ripeti)
+        {
+            Some(prima) => self.suona(prima),
+            None => self.audio.vai_a(0.0),
         }
     }
 
@@ -238,6 +304,11 @@ impl Rustabile {
             return;
         }
         let prima_nuova = self.coda.voci.len();
+        let mut nuove = nuove;
+        for voce in &mut nuove {
+            self.prossimo_id += 1;
+            voce.id = self.prossimo_id;
+        }
         self.coda.voci.extend(nuove);
         self.revisione += 1;
         if suona || self.coda.corrente.is_none() {
@@ -247,6 +318,7 @@ impl Rustabile {
 
     fn svuota(&mut self) {
         self.ferma();
+        self.giro.ricomincia();
         self.coda.svuota();
         self.revisione += 1;
         self.titolo = t(Testo::TrascinaQui).into();
@@ -257,7 +329,9 @@ impl Rustabile {
     /// passa al successivo. Una radio non è un file: la togliamo solo dalla playlist.
     fn cestina(&mut self) {
         let Some(i) = self.coda.corrente else { return };
-        let Voce { uri, nome, origine } = self.coda.voci[i].clone();
+        let Voce {
+            uri, nome, origine, ..
+        } = self.coda.voci[i].clone();
         self.audio.chiudi();
         let file = percorso(&uri);
         let mut da_dove = String::new();
@@ -286,11 +360,21 @@ impl Rustabile {
         }
         self.coda.togli_corrente();
         self.revisione += 1;
-        if i < self.coda.voci.len() {
-            self.suona(i);
+        let dopo = if self.impostazioni.casuale {
+            self.successivo(None)
+        } else if i < self.coda.voci.len() {
+            Some(i)
+        } else if self.impostazioni.ripeti && !self.coda.voci.is_empty() {
+            Some(0)
         } else {
-            self.ferma();
-            self.titolo = t(Testo::TrascinaQui).into();
+            None
+        };
+        match dopo {
+            Some(dopo) => self.suona(dopo),
+            None => {
+                self.ferma();
+                self.titolo = t(Testo::TrascinaQui).into();
+            }
         }
         self.avvisa(format!("{} {nome}{da_dove}", t(Testo::SpostatoNelCestino)));
     }
@@ -338,13 +422,34 @@ impl Rustabile {
             Comando::VolumeSu => self.cambia_volume(self.impostazioni.volume + 0.05),
             Comando::VolumeGiu => self.cambia_volume(self.impostazioni.volume - 0.05),
             Comando::Cestina => self.cestina(),
+            Comando::Casuale => self.imposta_casuale(!self.impostazioni.casuale),
+            Comando::Ripeti => self.imposta_ripeti(!self.impostazioni.ripeti),
             Comando::ApriCartella => self.apri_cartella(contesto),
             Comando::SalvaPlaylist => self.salva_playlist(contesto),
         }
     }
 
+    fn imposta_casuale(&mut self, acceso: bool) {
+        self.impostazioni.casuale = acceso;
+        // Il giro casuale comincia dal brano in corso.
+        self.giro.ricomincia();
+        if let Some(id) = self.coda.corrente.and_then(|i| self.coda.voci.get(i)) {
+            self.giro.segna(id.id);
+        }
+        self.impostazioni.salva();
+    }
+
+    fn imposta_ripeti(&mut self, acceso: bool) {
+        self.impostazioni.ripeti = acceso;
+        self.impostazioni.salva();
+    }
+
     fn voce_di_menu(&mut self, voce: &str, contesto: &ComponentContext<Self>) {
-        if voce == t(Testo::ApriCartella) {
+        if voce.trim_start_matches(SEGNO_ACCESO) == t(Testo::SempreInPrimoPiano) {
+            self.impostazioni.in_primo_piano = !self.impostazioni.in_primo_piano;
+            primopiano::imposta(self.impostazioni.in_primo_piano);
+            self.impostazioni.salva();
+        } else if voce == t(Testo::ApriCartella) {
             self.apri_cartella(contesto);
         } else if voce == t(Testo::SalvaPlaylist) {
             self.salva_playlist(contesto);
@@ -370,7 +475,7 @@ impl Rustabile {
             self.avanti();
         } else if Eventi::preso(&eventi.errore) {
             eprintln!("Errore di riproduzione: {}", self.titolo);
-            self.avanti();
+            self.errore();
         }
         if self.da_salvare {
             self.da_salvare = false;
@@ -381,6 +486,10 @@ impl Rustabile {
         }
 
         self.posizione = self.audio.posizione();
+        // Il brano sta suonando: gli errori di prima non contano più.
+        if self.posizione > 0.0 {
+            self.errori = 0;
+        }
         self.durata = self.audio.durata().filter(|_| !self.qualita.radio);
         let ascoltati = mm_ss(self.posizione as u64);
         self.tempo = match self.durata {
@@ -429,6 +538,39 @@ impl Rustabile {
         altezza
     }
 
+    /// Due barre a tacche, sinistro e destro, con il segno del picco: come su GNOME.
+    fn vu(&self) -> View {
+        const N: usize = TACCHE as usize;
+        let barra = |canale: &Canale| {
+            let (accese, picco) = (canale.accese(), canale.tacca_picco());
+            let tacche: [View; N] = std::array::from_fn(|i| {
+                let i = i as u32;
+                let (r, g, b) = colore(i);
+                let colore = Color::rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8);
+                // Le tacche spente si intravedono appena.
+                let acceso = i < accese || (picco > 0 && i + 1 == picco);
+                Border::new()
+                    .width(12.9)
+                    .height(6.0)
+                    .background(colore)
+                    .opacity(if acceso { 1.0 } else { 0.13 })
+                    .into()
+            });
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(1.5)
+                .children(tacche)
+        };
+        StackPanel::new()
+            .spacing(2.0)
+            .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
+            .children((
+                barra(&self.livelli.canali[0]),
+                barra(&self.livelli.canali[1]),
+            ))
+            .into()
+    }
+
     fn pulsante(icona: Symbol, descrizione: String, al_clic: Callback<()>) -> View {
         Button::new()
             .style(ButtonStyle::Subtle)
@@ -451,6 +593,15 @@ impl Rustabile {
                 MenuItem::separator("s1"),
                 MenuItem::item("cestina", t(Testo::Cestina)),
                 MenuItem::separator("s2"),
+                MenuItem::item(
+                    "primo_piano",
+                    if self.impostazioni.in_primo_piano {
+                        format!("{SEGNO_ACCESO}{}", t(Testo::SempreInPrimoPiano))
+                    } else {
+                        t(Testo::SempreInPrimoPiano).to_string()
+                    },
+                ),
+                MenuItem::separator("s3"),
                 MenuItem::item("preferenze", t(Testo::Preferenze)),
                 MenuItem::item("informazioni", t(Testo::Informazioni)),
             ],
@@ -676,6 +827,11 @@ impl Component for Rustabile {
             revisione: 0,
             da_salvare: false,
             finestra_pronta: false,
+            giro: Giro::default(),
+            prossimo_id: 0,
+            errori: 0,
+            livelli: Livelli::default(),
+            vu_attivo: false,
             in_arrivo: Vec::new(),
             ultimo_arrivo: Instant::now(),
         };
@@ -685,11 +841,23 @@ impl Component for Rustabile {
 
     fn update(&mut self, messaggio: Messaggio, contesto: &ComponentContext<Self>) {
         match messaggio {
+            Messaggio::Vu => {
+                self.vu_attivo = false;
+                let suona = self.audio.sta_suonando();
+                // Va avanti finché suona e finché le barre non sono scese a zero.
+                if self.livelli.passo(suona) || suona {
+                    self.vu_attivo = true;
+                    Self::timer_vu(contesto);
+                }
+            }
             Messaggio::Tick => {
                 // Al primo giro la finestra esiste di sicuro.
                 if !self.finestra_pronta {
                     self.finestra_pronta = true;
                     icona::applica();
+                    if self.impostazioni.in_primo_piano {
+                        primopiano::imposta(true);
+                    }
                     let mittente = contesto.sender();
                     trascina::aggancia(move |uri| {
                         mittente.send(Messaggio::Trascinati(uri));
@@ -746,18 +914,22 @@ impl Component for Rustabile {
             Messaggio::DaFuori(uri) => self.arriva(uri),
             Messaggio::Scelta(uri) => self.aggiungi_in_sottofondo(contesto, uri, true),
             Messaggio::Salva(None) => {}
-            Messaggio::Salva(Some(file)) => match std::fs::write(&file, self.coda.m3u()) {
-                Ok(()) => {
-                    let nome = file.file_name().unwrap_or_default().to_string_lossy();
-                    self.avvisa(format!("{} {nome}", t(Testo::PlaylistSalvata)));
+            Messaggio::Salva(Some(file)) => {
+                match std::fs::write(&file, self.coda.m3u(|v| v.durata)) {
+                    Ok(()) => {
+                        let nome = file.file_name().unwrap_or_default().to_string_lossy();
+                        self.avvisa(format!("{} {nome}", t(Testo::PlaylistSalvata)));
+                    }
+                    Err(e) => self.avvisa(format!("{} {e}", t(Testo::ErroreSalvataggio))),
                 }
-                Err(e) => self.avvisa(format!("{} {e}", t(Testo::ErroreSalvataggio))),
-            },
+            }
             Messaggio::ChiudiRiquadro => self.riquadro = Riquadro::Nessuno,
             Messaggio::TrascinaSuona(si) => {
                 self.impostazioni.trascina_suona = si;
                 self.impostazioni.salva();
             }
+            Messaggio::Casuale(acceso) => self.imposta_casuale(acceso),
+            Messaggio::Ripeti(acceso) => self.imposta_ripeti(acceso),
             Messaggio::Lingua(indice) => {
                 if let Some(codice) = indice.and_then(|i| CODICI_LINGUA.get(i)) {
                     self.impostazioni.lingua = codice.to_string();
@@ -766,6 +938,10 @@ impl Component for Rustabile {
             }
         }
         tasti::sospendi(self.radio_aperta || self.riquadro != Riquadro::Nessuno);
+        if !self.vu_attivo && self.audio.sta_suonando() {
+            self.vu_attivo = true;
+            Self::timer_vu(contesto);
+        }
     }
 
     fn view(&self, _: &(), vista: &mut ViewContext<Self>) -> View {
@@ -784,6 +960,7 @@ impl Component for Rustabile {
                 .font_weight(FontWeight::BOLD),
             riga(&self.titolo),
             riga(&self.dettagli).font_size(12.0),
+            self.vu(),
         ));
         // Con una radio non si può andare avanti e indietro: barra grigia.
         let barra = Slider::new()
@@ -793,7 +970,28 @@ impl Component for Rustabile {
             .value(self.barra)
             .is_enabled(self.durata.is_some())
             .on_value_changed(vista.callback(Messaggio::Barra))
-            .grid_row(1);
+            .grid_column(0);
+        // Accanto alla barra: casuale e ripeti, come su GNOME.
+        let interruttore = |nome: &str, tasto: &str, acceso: bool| {
+            ToggleButton::new()
+                .is_checked(acceso)
+                .automation_name(format!("{nome} ({tasto})"))
+        };
+        let casuale = interruttore(t(Testo::Casuale), "S", self.impostazioni.casuale)
+            .grid_column(1)
+            .on_is_checked_changed(vista.callback(Messaggio::Casuale))
+            .content(SymbolIcon::new().symbol(Symbol::Shuffle))
+            .tooltip(format!("{} (S)", t(Testo::Casuale)));
+        let ripeti = interruttore(t(Testo::Ripeti), "R", self.impostazioni.ripeti)
+            .grid_column(2)
+            .on_is_checked_changed(vista.callback(Messaggio::Ripeti))
+            .content(SymbolIcon::new().symbol(Symbol::RepeatAll))
+            .tooltip(format!("{} (R)", t(Testo::Ripeti)));
+        let riga_barra = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .column_spacing(2.0)
+            .grid_row(1)
+            .children((barra, casuale, ripeti));
 
         Border::new()
             .background(ThemeBrush::SolidBackground)
@@ -810,7 +1008,7 @@ impl Component for Rustabile {
                     .row_spacing(4.0)
                     .children((
                         display,
-                        barra,
+                        riga_barra,
                         StackPanel::new()
                             .grid_row(2)
                             .children((self.comandi(vista),)),

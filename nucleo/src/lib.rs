@@ -5,7 +5,10 @@
 pub mod coda;
 pub mod impostazioni;
 pub mod lingua;
+pub mod livelli;
+pub mod ordine;
 pub mod qualita;
+pub mod sessione;
 pub mod voci;
 
 pub use coda::Coda;

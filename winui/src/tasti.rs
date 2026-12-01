@@ -25,6 +25,8 @@ pub enum Comando {
     VolumeSu,
     VolumeGiu,
     Cestina,
+    Casuale,
+    Ripeti,
     ApriCartella,
     SalvaPlaylist,
 }
@@ -70,6 +72,8 @@ fn comando(tasto: u16, ctrl: bool, alt: bool) -> Option<Comando> {
             _ if lettera('V') => Some(Ferma),
             _ if lettera('B') => Some(Avanti),
             _ if lettera('Z') => Some(Indietro),
+            _ if lettera('S') => Some(Casuale),
+            _ if lettera('R') => Some(Ripeti),
             _ => None,
         },
         (true, false) => match t {

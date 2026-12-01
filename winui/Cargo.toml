@@ -1,6 +1,6 @@
 [package]
 name = "rustabile-winui"
-version = "0.10.0"
+version = "0.16.0"
 edition = "2024"
 description = "Rustabile con la finestra WinUI 3 e l'audio di Windows"
 license = "MIT"
@@ -14,6 +14,7 @@ winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 rustabile-nucleo = { path = "../nucleo" }
+fastrand = "2"
 rfd = "0.15"
 trash = "5"
 windows-core = "0.62"
@@ -31,9 +32,12 @@ features = [
     "Storage_Streams",
     "Web_Http",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
     "Win32_Globalization",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Ole",
@@ -41,6 +45,7 @@ features = [
     "Win32_UI_Shell",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ]

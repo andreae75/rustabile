@@ -18,8 +18,12 @@ pub type Leggi<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 /// Una voce della playlist: un file locale o uno stream radio, sempre come URI.
 #[derive(Clone, Debug)]
 pub struct Voce {
+    /// Numero di serie, dato quando entra in playlist: resta suo anche se la sposti.
+    pub id: u64,
     pub uri: String,
     pub nome: String,
+    /// Durata in secondi scritta nella playlist di provenienza, se c'è.
+    pub durata: Option<u64>,
     /// La playlist locale (.m3u/.pls) da cui arriva, se c'è: cestinando il brano
     /// ne togliamo anche la riga, se il file della playlist è scrivibile.
     pub origine: Option<PathBuf>,
@@ -121,16 +125,21 @@ fn leggi_playlist(uri: &str, leggi: Leggi) -> Vec<Voce> {
     // I file salvati da Windows possono iniziare con il "BOM": non fa parte del testo.
     let testo = testo.trim_start_matches('\u{feff}');
     let origine = percorso(uri);
-    let voce = |uri: String, nome: String| Voce {
+    let voce = |uri: String, nome: String, durata: Option<u64>| Voce {
+        id: 0,
         uri,
         nome,
+        durata,
         origine: origine.clone(),
     };
+    // Nelle playlist -1 (o 0) vuol dire "durata sconosciuta".
+    let secondi = |t: &str| t.trim().parse::<u64>().ok().filter(|s| *s > 0);
 
     let mut voci = Vec::new();
     if estensione(uri) == "pls" {
         // Formato PLS: File1=..., Title1=...
         let mut titoli = std::collections::HashMap::new();
+        let mut lunghezze = std::collections::HashMap::new();
         let mut indirizzi = Vec::new();
         for riga in testo.lines() {
             if let Some((chiave, valore)) = riga.trim().split_once('=') {
@@ -139,24 +148,30 @@ fn leggi_playlist(uri: &str, leggi: Leggi) -> Vec<Voce> {
                     indirizzi.push((n.to_string(), valore.trim().to_string()));
                 } else if let Some(n) = chiave.strip_prefix("title") {
                     titoli.insert(n.to_string(), valore.trim().to_string());
+                } else if let Some(n) = chiave.strip_prefix("length") {
+                    lunghezze.insert(n.to_string(), valore.trim().to_string());
                 }
             }
         }
         for (n, indirizzo) in indirizzi {
             let u = risolvi_voce(uri, &indirizzo);
             let nome = titoli.remove(&n).unwrap_or_else(|| nome_da_uri(&u));
-            voci.push(voce(u, nome));
+            let durata = lunghezze.get(&n).and_then(|t| secondi(t));
+            voci.push(voce(u, nome, durata));
         }
     } else {
         // Formato M3U: una voce per riga; "#EXTINF:durata,Titolo" dà il nome alla riga dopo.
         let mut prossimo_nome: Option<String> = None;
+        let mut prossima_durata: Option<u64> = None;
         for riga in testo.lines().map(str::trim) {
             if let Some(info) = riga.strip_prefix("#EXTINF:") {
                 prossimo_nome = info.split_once(',').map(|(_, t)| t.trim().to_string());
+                // "123" oppure "123 chiave=valore…" prima della virgola.
+                prossima_durata = info.split([',', ' ']).next().and_then(|t| secondi(t));
             } else if !riga.is_empty() && !riga.starts_with('#') {
                 let u = risolvi_voce(uri, riga);
                 let nome = prossimo_nome.take().unwrap_or_else(|| nome_da_uri(&u));
-                voci.push(voce(u, nome));
+                voci.push(voce(u, nome, prossima_durata.take()));
             }
         }
     }
@@ -310,8 +325,10 @@ fn raccogli_file(uri: &str, leggi: Leggi, risultato: &mut Vec<Voce>) {
     } else if percorso(uri).is_none() || ESTENSIONI_AUDIO.contains(&est.as_str()) {
         // File audio locale, oppure indirizzo di uno stream.
         risultato.push(Voce {
+            id: 0,
             uri: uri.to_string(),
             nome: nome_da_uri(uri),
+            durata: None,
             origine: None,
         });
     }
@@ -364,6 +381,9 @@ mod test {
         let voci = voci_di(&d.join("lista.m3u"));
         assert_eq!(voci.len(), 3);
         assert_eq!(voci[0].nome, "Artista - Primo");
+        assert_eq!(voci[0].durata, Some(123));
+        assert_eq!(voci[1].durata, None);
+        assert_eq!(voci[2].durata, None);
         assert!(voci[0].uri.ends_with("album/01%20-%20Uno.mp3"));
         assert_eq!(voci[1].nome, "02 - Due");
         assert!(percorso(&voci[1].uri).unwrap().is_file());

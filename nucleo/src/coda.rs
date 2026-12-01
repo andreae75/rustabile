@@ -14,13 +14,6 @@ impl Coda {
         format!("{}. {}", i + 1, self.voci[i].nome)
     }
 
-    /// La voce dopo quella in corso; `None` alla fine della playlist.
-    pub fn successiva(&self) -> Option<usize> {
-        self.corrente
-            .map(|i| i + 1)
-            .filter(|i| *i < self.voci.len())
-    }
-
     /// Toglie la voce in corso. Restituisce il suo indice, dove ora c'è la successiva.
     pub fn togli_corrente(&mut self) -> Option<usize> {
         let i = self.corrente.take()?;
@@ -34,13 +27,15 @@ impl Coda {
     }
 
     /// La playlist in formato M3U: percorsi completi per i file, indirizzi per le radio.
-    pub fn m3u(&self) -> String {
+    /// `durata` dice quanto dura ogni brano, se si sa.
+    pub fn m3u(&self, durata: impl Fn(&Voce) -> Option<u64>) -> String {
         let mut testo = String::from("#EXTM3U\n");
         for voce in &self.voci {
             let dove = crate::voci::percorso(&voce.uri)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| voce.uri.clone());
-            testo.push_str(&format!("#EXTINF:-1,{}\n{dove}\n", voce.nome));
+            let secondi = durata(voce).map_or(-1, |s| s as i64);
+            testo.push_str(&format!("#EXTINF:{secondi},{}\n{dove}\n", voce.nome));
         }
         testo
     }

@@ -99,7 +99,7 @@ impl Qualita {
 }
 
 /// "44100" → "44,1 kHz", "96000" → "96 kHz".
-fn khz(hz: i32) -> String {
+pub fn khz(hz: i32) -> String {
     let k = hz as f64 / 1000.0;
     if k.fract() == 0.0 {
         format!("{k:.0} kHz")
@@ -108,7 +108,7 @@ fn khz(hz: i32) -> String {
     }
 }
 
-fn canali(n: i32) -> String {
+pub fn canali(n: i32) -> String {
     match n {
         1 => t(Testo::Mono).into(),
         2 => t(Testo::Stereo).into(),
@@ -118,6 +118,15 @@ fn canali(n: i32) -> String {
 
 pub fn mm_ss(secondi: u64) -> String {
     format!("{:02}:{:02}", secondi / 60, secondi % 60)
+}
+
+/// "3:25", "1:02:03"; vuoto se la durata non si conosce.
+pub fn testo_durata(secondi: Option<u64>) -> String {
+    match secondi {
+        Some(s) if s >= 3600 => format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60),
+        Some(s) => format!("{}:{:02}", s / 60, s % 60),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -134,5 +143,13 @@ mod test {
         };
         assert_eq!(q.formato(), "FLAC");
         assert!(q.senza_perdita());
+    }
+
+    #[test]
+    fn testo_di_durata() {
+        assert_eq!(testo_durata(None), "");
+        assert_eq!(testo_durata(Some(7)), "0:07");
+        assert_eq!(testo_durata(Some(205)), "3:25");
+        assert_eq!(testo_durata(Some(3723)), "1:02:03");
     }
 }

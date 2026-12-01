@@ -11,7 +11,13 @@ pub struct Impostazioni {
     pub trascina_suona: bool,
     /// Il pannello playlist era aperto all'ultima chiusura.
     pub mostra_playlist: bool,
-    /// Lingua dell'interfaccia: "auto" (quella del desktop) o "it", "en", "de", "es", "fr".
+    pub casuale: bool,
+    pub ripeti: bool,
+    /// Solo Windows: su GNOME ci pensa il gestore delle finestre.
+    pub in_primo_piano: bool,
+    /// Alla riapertura ritrovare playlist, brano e punto.
+    pub riprendi: bool,
+    /// Lingua dell'interfaccia: "auto" (quella del desktop) o "it", "en", "de", "es", "fr", "pt".
     pub lingua: String,
     pub volume: f64,
 }
@@ -21,6 +27,10 @@ impl Default for Impostazioni {
         Impostazioni {
             trascina_suona: true,
             mostra_playlist: false,
+            casuale: false,
+            ripeti: false,
+            in_primo_piano: false,
+            riprendi: true,
             lingua: "auto".into(),
             volume: 0.8,
         }
@@ -64,6 +74,10 @@ impl Impostazioni {
             match chiave.trim() {
                 "trascina_suona" => imp.trascina_suona = valore.parse().unwrap_or(true),
                 "mostra_playlist" => imp.mostra_playlist = valore.parse().unwrap_or(false),
+                "casuale" => imp.casuale = valore.parse().unwrap_or(false),
+                "ripeti" => imp.ripeti = valore.parse().unwrap_or(false),
+                "in_primo_piano" => imp.in_primo_piano = valore.parse().unwrap_or(false),
+                "riprendi" => imp.riprendi = valore.parse().unwrap_or(true),
                 "lingua" => imp.lingua = valore.to_string(),
                 "volume" => imp.volume = valore.parse().unwrap_or(0.8),
                 _ => {}
@@ -74,8 +88,15 @@ impl Impostazioni {
 
     fn testo(&self) -> String {
         format!(
-            "{GRUPPO}\ntrascina_suona={}\nmostra_playlist={}\nlingua={}\nvolume={}\n",
-            self.trascina_suona, self.mostra_playlist, self.lingua, self.volume
+            "{GRUPPO}\ntrascina_suona={}\nmostra_playlist={}\ncasuale={}\nripeti={}\nin_primo_piano={}\nriprendi={}\nlingua={}\nvolume={}\n",
+            self.trascina_suona,
+            self.mostra_playlist,
+            self.casuale,
+            self.ripeti,
+            self.in_primo_piano,
+            self.riprendi,
+            self.lingua,
+            self.volume
         )
     }
 }
@@ -87,10 +108,11 @@ mod test {
     #[test]
     fn legge_il_file_scritto_da_glib() {
         let imp = Impostazioni::da_testo(
-            "[Rustabile]\ntrascina_suona=false\nmostra_playlist=true\nlingua=de\nvolume=0.35000000000000003\n",
+            "[Rustabile]\ntrascina_suona=false\nmostra_playlist=true\ncasuale=true\nin_primo_piano=true\nlingua=pt\nvolume=0.35000000000000003\n",
         );
         assert!(!imp.trascina_suona && imp.mostra_playlist);
-        assert_eq!(imp.lingua, "de");
+        assert!(imp.casuale && !imp.ripeti && imp.riprendi && imp.in_primo_piano);
+        assert_eq!(imp.lingua, "pt");
         assert!((imp.volume - 0.35).abs() < 1e-9);
         let riletto = Impostazioni::da_testo(&imp.testo());
         assert_eq!(riletto.testo(), imp.testo());

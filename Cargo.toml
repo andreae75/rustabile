@@ -1,6 +1,6 @@
 [package]
 name = "rustabile"
-version = "0.10.0"
+version = "0.16.0"
 edition = "2024"
 description = "Un mini lettore musicale per GNOME, semplice come i lettori di una volta"
 license = "MIT"
@@ -14,3 +14,4 @@ members = ["nucleo", "winui"]
 rustabile-nucleo = { path = "nucleo" }
 gst = { version = "0.25.4", package = "gstreamer" }
 gtk = { version = "0.11.5", package = "gtk4", features = ["v4_12"] }
+lofty = "0.25"

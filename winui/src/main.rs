@@ -12,11 +12,15 @@ mod finestra;
 #[cfg(windows)]
 mod icona;
 #[cfg(windows)]
+mod primopiano;
+#[cfg(windows)]
 mod tasti;
 #[cfg(windows)]
 mod trascina;
 #[cfg(windows)]
 mod unica;
+#[cfg(windows)]
+mod vu;
 
 #[cfg(windows)]
 fn main() {
