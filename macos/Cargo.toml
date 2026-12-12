@@ -1,0 +1,21 @@
+[package]
+name = "rustabile-macos"
+version = "0.16.0"
+edition = "2024"
+description = "Rustabile con la finestra AppKit e l'audio di macOS (AVFoundation)"
+license = "MIT"
+
+[[bin]]
+name = "Rustabile"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustabile-nucleo = { path = "../nucleo" }
+fastrand = "2"
+rustbox = { git = "https://github.com/andreae75/rustbox" }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
+objc2-avf-audio = "0.3"
+objc2-core-media = "0.3"

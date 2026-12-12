@@ -77,6 +77,24 @@ Differenze rispetto alla versione GNOME: delle radio non mostra il nome della st
 
 Le prove della parte comune: `cargo test -p rustabile-nucleo`.
 
+## La versione per Mac (AppKit)
+
+Nella cartella `macos/` c'è Rustabile con una finestra nativa del Mac e l'audio di macOS (AVFoundation),
+sugli stessi playlist, coda, preferenze e lingue di `nucleo`; le parti comuni delle finestre Mac vengono da
+[rustbox](https://github.com/andreae75/rustbox). Servono Rust, gli strumenti da riga di comando di Xcode e `jq`:
+
+```
+git switch macos
+macos/crea-app.sh        # crea Rustabile.app in ~/Applications/Rustbox
+```
+
+- I file del disco suonano con `AVAudioPlayer`, che dà anche il VU meter; radio e formati che lui non apre
+  con `AVPlayer` (senza VU meter). OGG e Opus non sono letti da macOS.
+- Spazio play/pausa, ← → brano, ↑ ↓ volume, S casuale, R ripeti; nel menu ♪ le stesse cose con ⌘.
+- File e cartelle si trascinano nella finestra o sull'icona nel Dock, o si aprono con «Apri con» dal Finder.
+- Le preferenze (⌘,) e «sempre in primo piano» (menu Vista) si salvano in `~/Library/Application Support/rustabile/`.
+- Non ancora: i tasti multimediali della tastiera e il «In riproduzione» del Centro di Controllo.
+
 ## Idee per farlo crescere
 
 - Leggere titolo, artista e copertina dai tag (il crate `lofty`, già usato per le durate) invece di usare il nome del file.

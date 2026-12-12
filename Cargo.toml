@@ -8,7 +8,7 @@ authors = ["andreae75"]
 repository = "https://github.com/andreae75/rustabile"
 
 [workspace]
-members = ["nucleo", "winui"]
+members = ["nucleo", "winui", "macos"]
 
 [dependencies]
 rustabile-nucleo = { path = "nucleo" }
