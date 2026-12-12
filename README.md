@@ -2,6 +2,8 @@
 
 Un mini lettore musicale per GNOME, scritto in Rust: le funzioni di base dei lettori di una volta, niente di più.
 
+Fa parte di **Rustbox**, una raccolta di programmini in Rust, insieme a [Ferry](https://github.com/andreae75/ferry) (copia e sposta file).
+
 - Trascina file, cartelle o playlist (`.m3u`, `.m3u8`, `.pls`) nella finestra per riempire la coda. Le cartelle vengono esplorate in ordine alfabetico, sottocartelle comprese.
 - Radio: il pulsante con la radiolina (icona disegnata apposta, in `data/icons`) accetta l'indirizzo di uno stream o di una playlist online, e mostra il nome della stazione e il brano in onda se la radio li trasmette. Con le radio la barra di avanzamento è grigia, perché non si può andare avanti e indietro.
 - Pannello playlist sotto la finestra (si apre e chiude col pulsante a lista): griglia con numero, titolo e durata, un clic su una riga per far partire il brano, conteggio e "Svuota". Regge anche playlist di migliaia di radio.
