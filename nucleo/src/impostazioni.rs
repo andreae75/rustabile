@@ -22,6 +22,8 @@ pub struct Impostazioni {
     pub volume: f64,
     /// Altezza in punti dell'elenco della playlist scelta trascinando la finestra (0 = quella iniziale).
     pub altezza_playlist: u32,
+    /// Le colonne della playlist a vista, in ordine (vedi `colonne::COLONNE`).
+    pub colonne: Vec<String>,
 }
 
 impl Default for Impostazioni {
@@ -36,6 +38,7 @@ impl Default for Impostazioni {
             lingua: "auto".into(),
             volume: 0.8,
             altezza_playlist: 0,
+            colonne: crate::colonne::PREDEFINITE.iter().map(|c| c.to_string()).collect(),
         }
     }
 }
@@ -84,6 +87,17 @@ impl Impostazioni {
                 "lingua" => imp.lingua = valore.to_string(),
                 "volume" => imp.volume = valore.parse().unwrap_or(0.8),
                 "altezza_playlist" => imp.altezza_playlist = valore.parse().unwrap_or(0),
+                "colonne" => {
+                    let scelte: Vec<String> = valore
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|c| crate::colonne::esiste(c))
+                        .map(String::from)
+                        .collect();
+                    if !scelte.is_empty() {
+                        imp.colonne = scelte;
+                    }
+                }
                 _ => {}
             }
         }
@@ -92,7 +106,7 @@ impl Impostazioni {
 
     fn testo(&self) -> String {
         format!(
-            "{GRUPPO}\ntrascina_suona={}\nmostra_playlist={}\ncasuale={}\nripeti={}\nin_primo_piano={}\nriprendi={}\nlingua={}\nvolume={}\naltezza_playlist={}\n",
+            "{GRUPPO}\ntrascina_suona={}\nmostra_playlist={}\ncasuale={}\nripeti={}\nin_primo_piano={}\nriprendi={}\nlingua={}\nvolume={}\naltezza_playlist={}\ncolonne={}\n",
             self.trascina_suona,
             self.mostra_playlist,
             self.casuale,
@@ -101,7 +115,8 @@ impl Impostazioni {
             self.riprendi,
             self.lingua,
             self.volume,
-            self.altezza_playlist
+            self.altezza_playlist,
+            self.colonne.join(",")
         )
     }
 }

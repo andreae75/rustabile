@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use rustabile_nucleo::livelli::{Canale, TACCHE, colore};
 use rustabile_nucleo::ordine::Giro;
 use rustabile_nucleo::voci::{self, percorso, uri_da_percorso};
-use rustabile_nucleo::qualita::testo_durata;
+use rustabile_nucleo::colonne;
 use rustabile_nucleo::{Coda, Impostazioni, Qualita, Testo, Voce, lingua, mm_ss, t};
 use windows::Web::Http::HttpClient;
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
@@ -62,6 +62,8 @@ pub enum Messaggio {
     AscoltaRadio,
     Trascinati(Vec<String>),
     Menu(String),
+    /// Il menu dell'intestazione della playlist: accende o spegne una colonna.
+    Colonna(String),
     /// Voci pronte (cartelle e playlist si leggono fuori dalla finestra);
     /// il secondo valore dice se far partire subito la prima.
     Aggiungi(Vec<Voce>, bool),
@@ -695,61 +697,53 @@ impl Rustabile {
             return View::empty();
         }
         // Solo le righe a vista vengono create: regge migliaia di radio.
-        // Una griglia: in corso, artista / album, numero, titolo, durata.
-        let righe: Rc<Vec<[String; 4]>> = Rc::new(
-            self.coda
-                .voci
-                .iter()
-                .map(|v| {
-                    [
-                        v.artista_album(),
-                        v.numero.map_or(String::new(), |n| format!("{n:02}")),
-                        v.titolo_o_nome().to_string(),
-                        testo_durata(v.durata),
-                    ]
-                })
-                .collect(),
-        );
+        // Una griglia con le colonne scelte (clic destro sull'intestazione).
+        let voci: Rc<Vec<Voce>> = Rc::new(self.coda.voci.clone());
+        let scelte: Rc<Vec<String>> = Rc::new(self.impostazioni.colonne.clone());
         let corrente = self.coda.corrente;
         let suona = vista.callback(Messaggio::Suona);
-        let sorgente = VirtualSource::new(
-            self.revisione,
-            righe.len(),
-            |i| i as u64,
-            move |i| {
-                let suona = suona.clone();
-                let [album, numero, titolo, durata] = &righe[i];
-                let segno = if corrente == Some(i) { "▶" } else { "" };
-                Button::new()
-                    .style(ButtonStyle::Subtle)
-                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                    .on_click(move || {
-                        let _ = suona.call(i);
-                    })
-                    .width(LARGHEZZA - 40.0)
-                    .content(riga_griglia(
-                        [
-                            segno.to_string(),
-                            album.clone(),
-                            numero.clone(),
-                            titolo.clone(),
-                            durata.clone(),
-                        ],
-                        false,
-                    ))
-            },
-        );
+        let sorgente = {
+            let scelte = scelte.clone();
+            VirtualSource::new(
+                self.revisione,
+                voci.len(),
+                |i| i as u64,
+                move |i| {
+                    let suona = suona.clone();
+                    let voce = &voci[i];
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                        .on_click(move || {
+                            let _ = suona.call(i);
+                        })
+                        .width(LARGHEZZA - 40.0)
+                        .content(riga_griglia(
+                            &scelte,
+                            |id| colonne::valore(id, voce, i, corrente == Some(i)),
+                            false,
+                        ))
+                },
+            )
+        };
         // L'intestazione ha le stesse colonne; il margine segue quello dei pulsanti.
-        let intestazione = riga_griglia(
-            [
-                String::new(),
-                t(Testo::ColonnaArtistaAlbum).into(),
-                t(Testo::ColonnaNumero).into(),
-                t(Testo::ColonnaTitolo).into(),
-                t(Testo::ColonnaDurata).into(),
-            ],
-            true,
+        let menu = Menu::new(
+            colonne::COLONNE.iter().map(|c| {
+                let nome = colonne::nome(c.id);
+                if scelte.iter().any(|s| s == c.id) {
+                    MenuItem::item(c.id, format!("{SEGNO_ACCESO}{nome}"))
+                } else {
+                    MenuItem::item(c.id, nome)
+                }
+            }),
+            vista.callback(Messaggio::Colonna),
         );
+        let intestazione = riga_griglia(
+            &scelte,
+            |id| if id == "suona" { String::new() } else { colonne::nome(id).to_string() },
+            true,
+        )
+        .menu(menu);
         let n = self.coda.voci.len();
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto])
@@ -947,6 +941,22 @@ impl Component for Rustabile {
                 self.aggiungi_in_sottofondo(contesto, uri, suona);
             }
             Messaggio::Menu(voce) => self.voce_di_menu(&voce, contesto),
+            Messaggio::Colonna(voce) => {
+                let nome = voce.trim_start_matches(SEGNO_ACCESO);
+                if let Some(c) = colonne::COLONNE.iter().find(|c| colonne::nome(c.id) == nome) {
+                    let scelte = &mut self.impostazioni.colonne;
+                    if let Some(i) = scelte.iter().position(|s| s == c.id) {
+                        // Almeno una colonna resta.
+                        if scelte.len() > 1 {
+                            scelte.remove(i);
+                        }
+                    } else {
+                        scelte.push(c.id.to_string());
+                    }
+                    self.impostazioni.salva();
+                    self.revisione += 1;
+                }
+            }
             Messaggio::Aggiungi(nuove, suona) => {
                 self.avviso = None;
                 self.dettagli.clear();
@@ -1088,17 +1098,36 @@ pub fn avvia() {
     }
 }
 
-/// Una riga della griglia della playlist: in corso, artista / album, numero,
-/// titolo, durata. Le stesse colonne servono per l'intestazione.
-fn riga_griglia(campi: [String; 5], intestazione: bool) -> View {
-    let [segno, album, numero, titolo, durata] = campi;
-    let cella = |testo: String, colonna: i32| {
-        TextBlock::new()
-            .text(testo)
+/// Una riga della griglia della playlist, con le colonne `scelte`: le altre
+/// restano larghe zero (la griglia vuole sempre lo stesso numero di figli).
+/// Le stesse colonne servono per l'intestazione.
+fn riga_griglia(scelte: &[String], testo: impl Fn(&str) -> String, intestazione: bool) -> View {
+    let a_vista = |i: usize| scelte.iter().any(|s| s == colonne::COLONNE[i].id);
+    let larghezze: [GridLength; colonne::QUANTE] = std::array::from_fn(|i| {
+        let c = &colonne::COLONNE[i];
+        match (a_vista(i), c.elastica) {
+            (false, _) => GridLength::Pixel(0.0),
+            (true, true) => GridLength::Star(c.larga),
+            (true, false) => GridLength::Pixel(c.larga),
+        }
+    });
+    let celle: [View; colonne::QUANTE] = std::array::from_fn(|i| {
+        let c = &colonne::COLONNE[i];
+        if !a_vista(i) {
+            return View::empty();
+        }
+        let cella = TextBlock::new()
+            .text(testo(c.id))
             .text_trimming(TextTrimming::CharacterEllipsis)
             .vertical_alignment(VerticalAlignment::Center)
-            .grid_column(colonna)
-    };
+            .margin(Thickness::new(4.0, 0.0, 4.0, 0.0))
+            .grid_column(i as i32);
+        if c.a_destra {
+            cella.horizontal_alignment(HorizontalAlignment::Right).into()
+        } else {
+            cella.into()
+        }
+    });
     let griglia = Grid::new();
     // L'intestazione sta sopra la lista, allineata al testo dentro i pulsanti.
     let griglia = if intestazione {
@@ -1110,20 +1139,5 @@ fn riga_griglia(campi: [String; 5], intestazione: bool) -> View {
     } else {
         griglia
     };
-    griglia
-        .columns([
-            GridLength::Pixel(18.0),
-            GridLength::Star(1.0),
-            GridLength::Pixel(30.0),
-            GridLength::Star(1.0),
-            GridLength::Pixel(48.0),
-        ])
-        .column_spacing(8.0)
-        .children((
-            cella(segno, 0),
-            cella(album, 1),
-            cella(numero, 2).horizontal_alignment(HorizontalAlignment::Right),
-            cella(titolo, 3),
-            cella(durata, 4).horizontal_alignment(HorizontalAlignment::Right),
-        ))
+    griglia.columns(larghezze).children(celle)
 }

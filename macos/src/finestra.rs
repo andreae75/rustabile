@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSLayoutConstraint, NSTextAlignment, NSTextFieldCell, NSStackViewDistribution, 
+use objc2_app_kit::{NSLayoutConstraint, NSMenu, NSTextAlignment, NSTextFieldCell, NSStackViewDistribution, 
     NSAlert, NSApplication, NSApplicationDelegate, NSBackingStoreType, NSButton, NSButtonType, NSControlStateValueOff,
     NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSFont, NSFontWeightBold, NSLayoutAttribute,
     NSLayoutConstraintOrientation, NSLineBreakMode, NSMenuItem, NSPopUpButton, NSSavePanel, NSScrollView, NSSlider,
@@ -18,7 +18,7 @@ use objc2_foundation::{MainThreadMarker, NSArray, NSNotification, NSPoint, NSRec
 use rustabile_nucleo::lingua::{self, Lingua};
 use rustabile_nucleo::ordine::Giro;
 use rustabile_nucleo::voci::{self, percorso, uri_da_percorso};
-use rustabile_nucleo::qualita::testo_durata;
+use rustabile_nucleo::colonne;
 use rustabile_nucleo::{Coda, Impostazioni, Qualita, Testo, Voce, mm_ss, t};
 use rustbox::mac::{self as rb, Barra, Bersaglio, Voce as VoceMenu, ns};
 
@@ -99,8 +99,9 @@ struct Rustabile {
 thread_local! {
     static STATO: RefCell<Option<Rustabile>> = const { RefCell::new(None) };
     /// Le righe dell'elenco, lette dalla tabella senza toccare lo stato.
-    /// Le righe della griglia (una stringa per colonna) e quella che sta suonando.
-    static RIGHE: RefCell<(Vec<[String; 4]>, Option<usize>)> = const { RefCell::new((Vec::new(), None)) };
+    /// Le voci della griglia e quella che sta suonando: la tabella chiede una
+    /// cella alla volta, colonna per colonna.
+    static RIGHE: RefCell<(Vec<Voce>, Option<usize>)> = const { RefCell::new((Vec::new(), None)) };
     /// File arrivati da fuori (Finder, Dock) prima che la finestra ci sia.
     static IN_ARRIVO: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
@@ -339,19 +340,7 @@ impl Rustabile {
 
     /// Le righe dell'elenco cambiate: la tabella le rilegge.
     fn aggiorna_elenco(&mut self) {
-        let righe: Vec<[String; 4]> = self
-            .coda
-            .voci
-            .iter()
-            .map(|v| {
-                [
-                    v.artista_album(),
-                    v.numero.map_or(String::new(), |n| format!("{n:02}")),
-                    v.titolo_o_nome().to_string(),
-                    testo_durata(v.durata),
-                ]
-            })
-            .collect();
+        let righe = self.coda.voci.clone();
         RIGHE.with_borrow_mut(|r| *r = (righe, self.coda.corrente));
         self.v.tabella.reloadData();
         self.v.brani.setStringValue(&ns(&lingua::brani(self.coda.voci.len())));
@@ -597,15 +586,9 @@ define_class!(
         fn valore(&self, _: &NSTableView, colonna: Option<&NSTableColumn>, riga: isize) -> Option<Retained<AnyObject>> {
             let quale = colonna.map(|c| c.identifier().to_string()).unwrap_or_default();
             RIGHE.with_borrow(|(righe, corrente)| {
-                let campi = righe.get(riga as usize)?;
-                let testo = match quale.as_str() {
-                    "suona" => if *corrente == Some(riga as usize) { "▶" } else { "" },
-                    "album" => &campi[0],
-                    "numero" => &campi[1],
-                    "titolo" => &campi[2],
-                    _ => &campi[3],
-                };
-                Some(Retained::into_super(Retained::into_super(NSString::from_str(testo))))
+                let i = riga as usize;
+                let testo = colonne::valore(&quale, righe.get(i)?, i, *corrente == Some(i));
+                Some(Retained::into_super(Retained::into_super(NSString::from_str(&testo))))
             })
         }
     }
@@ -751,6 +734,29 @@ define_class!(
             });
         }
 
+        /// Il menu dell'intestazione: accende o spegne una colonna.
+        #[unsafe(method(scegliColonna:))]
+        fn scegli_colonna(&self, voce: Option<&NSMenuItem>) {
+            let Some(voce) = voce else { return };
+            let Some(c) = colonne::COLONNE.get(voce.tag() as usize) else { return };
+            con(|r| {
+                let scelte = &mut r.impostazioni.colonne;
+                if let Some(i) = scelte.iter().position(|s| s == c.id) {
+                    // Almeno una colonna resta.
+                    if scelte.len() > 1 {
+                        scelte.remove(i);
+                    }
+                } else {
+                    scelte.push(c.id.to_string());
+                }
+                mostra_colonne(&r.v.tabella, &r.impostazioni.colonne);
+                if let Some(menu) = unsafe { voce.menu() } {
+                    segna_colonne(&menu, &r.impostazioni.colonne);
+                }
+                r.impostazioni.salva();
+            });
+        }
+
         #[unsafe(method(svuota:))]
         fn svuota(&self, _: Option<&AnyObject>) {
             con(|r| {
@@ -821,6 +827,25 @@ fn interruttore(mtm: MainThreadMarker, d: &Delegato, icona: &str, descrizione: &
     p.setBordered(true);
     p.setBezelStyle(objc2_app_kit::NSBezelStyle::Toolbar);
     p
+}
+
+/// Mostra le colonne scelte e nasconde le altre.
+fn mostra_colonne(tabella: &NSTableView, scelte: &[String]) {
+    for colonna in tabella.tableColumns() {
+        let id = colonna.identifier().to_string();
+        colonna.setHidden(!scelte.contains(&id));
+    }
+    tabella.sizeLastColumnToFit();
+}
+
+/// Il segno di spunta accanto alle colonne a vista, nel menu dell'intestazione.
+fn segna_colonne(menu: &NSMenu, scelte: &[String]) {
+    for (i, c) in colonne::COLONNE.iter().enumerate() {
+        if let Some(voce) = menu.itemWithTag(i as isize) {
+            let acceso = scelte.iter().any(|s| s == c.id);
+            voce.setState(if acceso { NSControlStateValueOn } else { NSControlStateValueOff });
+        }
+    }
 }
 
 /// Quanto è alto l'elenco con `n` righe a vista.
@@ -906,30 +931,32 @@ fn crea_finestra(d: &Delegato) {
     riga_radio.setHidden(true);
 
     // L'elenco: una tabella, così regge migliaia di radio.
-    // Una griglia: in corso, artista / album, numero, titolo, durata.
+    // Una griglia: ci sono tutte le colonne, a vista solo quelle scelte
+    // (clic destro sull'intestazione).
     let tabella = NSTableView::new(mtm);
-    let colonne: [(&str, &str, f64, bool, NSTextAlignment); 5] = [
-        ("suona", "", 22.0, false, NSTextAlignment::Center),
-        ("album", t(Testo::ColonnaArtistaAlbum), 220.0, true, NSTextAlignment::Left),
-        ("numero", t(Testo::ColonnaNumero), 34.0, false, NSTextAlignment::Right),
-        ("titolo", t(Testo::ColonnaTitolo), 220.0, true, NSTextAlignment::Left),
-        ("durata", t(Testo::ColonnaDurata), 56.0, false, NSTextAlignment::Right),
-    ];
-    for (id, titolo, larga, elastica, allineamento) in colonne {
-        let colonna = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns(id));
-        colonna.setTitle(&ns(titolo));
-        colonna.setWidth(larga);
-        colonna.setMinWidth(if elastica { 60.0 } else { larga.min(30.0) });
-        colonna.setResizingMask(if elastica {
+    for c in colonne::COLONNE {
+        let colonna = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &ns(c.id));
+        colonna.setTitle(&ns(if c.id == "suona" { "" } else { colonne::nome(c.id) }));
+        colonna.setHeaderToolTip(Some(&ns(colonne::nome(c.id))));
+        colonna.setWidth(c.larga);
+        colonna.setMinWidth(if c.elastica { 60.0 } else { c.larga.min(22.0) });
+        colonna.setResizingMask(if c.elastica {
             objc2_app_kit::NSTableColumnResizingOptions::AutoresizingMask
                 | objc2_app_kit::NSTableColumnResizingOptions::UserResizingMask
         } else {
             objc2_app_kit::NSTableColumnResizingOptions::UserResizingMask
         });
+        let allineamento = if c.a_destra {
+            NSTextAlignment::Right
+        } else if c.id == "suona" {
+            NSTextAlignment::Center
+        } else {
+            NSTextAlignment::Left
+        };
         let cella = NSTextFieldCell::new(mtm);
         cella.setAlignment(allineamento);
         cella.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
-        if id == "numero" || id == "durata" {
+        if c.a_destra {
             cella.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
                 NSFont::systemFontSize(),
                 unsafe { objc2_app_kit::NSFontWeightRegular },
@@ -941,9 +968,29 @@ fn crea_finestra(d: &Delegato) {
     }
     tabella.setRowHeight(ALTEZZA_VOCE);
     tabella.setColumnAutoresizingStyle(objc2_app_kit::NSTableViewColumnAutoresizingStyle::UniformColumnAutoresizingStyle);
-    // Larghezze e ordine delle colonne restano come li lasci.
-    tabella.setAutosaveName(Some(&ns("Playlist")));
+    // Larghezze e ordine delle colonne restano come li lasci; quali si vedono
+    // lo dicono le impostazioni.
+    tabella.setAutosaveName(Some(&ns("Griglia")));
     tabella.setAutosaveTableColumns(true);
+    mostra_colonne(&tabella, &impostazioni.colonne);
+    let menu_colonne = NSMenu::new(mtm);
+    for (i, c) in colonne::COLONNE.iter().enumerate() {
+        let voce = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &ns(colonne::nome(c.id)),
+                Some(sel!(scegliColonna:)),
+                &ns(""),
+            )
+        };
+        unsafe { voce.setTarget(dest) };
+        voce.setTag(i as isize);
+        menu_colonne.addItem(&voce);
+    }
+    if let Some(intestazione) = tabella.headerView() {
+        unsafe { intestazione.setMenu(Some(&menu_colonne)) };
+    }
+    segna_colonne(&menu_colonne, &impostazioni.colonne);
     unsafe {
         tabella.setDataSource(Some(ProtocolObject::from_ref(d)));
         tabella.setTarget(dest);

@@ -3,6 +3,7 @@
 //! La usano la finestra GTK4 (con GStreamer) e quella WinUI 3 (con l'audio di Windows).
 
 pub mod coda;
+pub mod colonne;
 pub mod impostazioni;
 pub mod lingua;
 pub mod livelli;

@@ -51,13 +51,16 @@ pub fn salva<'a>(
             (t.inizio.to_string(), t.fine.map_or(String::new(), |f| f.to_string()))
         });
         testo.push_str(&format!(
-            "{}\t{durata}\t{origine}\t{}\t{inizio}\t{fine}\t{}\t{}\t{}\t{}\n",
+            "{}\t{durata}\t{origine}\t{}\t{inizio}\t{fine}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             voce.uri,
             pulito(&voce.nome),
             testo_di(&voce.artista),
             testo_di(&voce.album),
             voce.numero.map_or(String::new(), |n| n.to_string()),
             testo_di(&voce.titolo),
+            voce.anno.map_or(String::new(), |n| n.to_string()),
+            voce.bitrate.map_or(String::new(), |n| n.to_string()),
+            voce.dimensione.map_or(String::new(), |n| n.to_string()),
         ));
     }
     if let Some(cartella) = file.parent() {
@@ -95,6 +98,9 @@ pub fn carica(file: &Path) -> Option<Sessione> {
                 album: dopo().map(String::from),
                 numero: dopo().and_then(|s| s.parse().ok()),
                 titolo: dopo().map(String::from),
+                anno: dopo().and_then(|s| s.parse().ok()),
+                bitrate: dopo().and_then(|s| s.parse().ok()),
+                dimensione: dopo().and_then(|s| s.parse().ok()),
                 ..Voce::default()
             })
         })

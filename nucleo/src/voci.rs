@@ -44,6 +44,11 @@ pub struct Voce {
     pub album: Option<String>,
     pub numero: Option<u32>,
     pub titolo: Option<String>,
+    pub anno: Option<u32>,
+    /// In kbit/s.
+    pub bitrate: Option<u32>,
+    /// In byte: per le tracce di un .cue è quella del file di tutto il disco.
+    pub dimensione: Option<u64>,
 }
 
 /// Quello che i tag di un file dicono del brano.
@@ -53,7 +58,9 @@ struct Tag {
     album: Option<String>,
     numero: Option<u32>,
     titolo: Option<String>,
+    anno: Option<u32>,
     durata: Option<u64>,
+    bitrate: Option<u32>,
 }
 
 /// Legge i tag (ID3, Vorbis, MP4…) e la durata di un file audio locale.
@@ -65,15 +72,18 @@ fn leggi_tag(file: &Path) -> Tag {
     };
     let pieno = |s: Option<std::borrow::Cow<str>>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let durata = Some(letto.properties().duration().as_secs()).filter(|s| *s > 0);
+    let bitrate = letto.properties().audio_bitrate().filter(|b| *b > 0);
     match letto.primary_tag().or_else(|| letto.first_tag()) {
         Some(tag) => Tag {
             artista: pieno(tag.artist()),
             album: pieno(tag.album()),
             numero: tag.track(),
             titolo: pieno(tag.title()),
+            anno: tag.date().map(|d| u32::from(d.year)).filter(|a| *a > 0),
             durata,
+            bitrate,
         },
-        None => Tag { durata, ..Tag::default() },
+        None => Tag { durata, bitrate, ..Tag::default() },
     }
 }
 
@@ -118,6 +128,9 @@ impl Voce {
         if self.durata.is_none() {
             self.durata = tag.durata;
         }
+        self.dimensione = self.dimensione.or_else(|| std::fs::metadata(&file).ok().map(|m| m.len()));
+        self.anno = self.anno.or(tag.anno);
+        self.bitrate = self.bitrate.or(tag.bitrate);
         self.artista = self.artista.take().or(tag.artista);
         self.album = self.album.take().or(tag.album);
         self.numero = self.numero.or(tag.numero);
@@ -375,6 +388,7 @@ fn leggi_cue(uri: &str, leggi: Leggi) -> Vec<Voce> {
     }
     let mut tracce: Vec<Traccia> = Vec::new();
     let (mut esecutore_disco, mut disco, mut file) = (None, None, None::<String>);
+    let mut anno = None;
     for riga in testo_cue(&byte).lines() {
         let (comando, resto) = riga.trim().split_once(char::is_whitespace).unwrap_or((riga.trim(), ""));
         match comando.to_ascii_uppercase().as_str() {
@@ -387,6 +401,12 @@ fn leggi_cue(uri: &str, leggi: Leggi) -> Vec<Voce> {
                     resto.rsplit_once(' ').map_or(resto, |(n, _)| n).to_string()
                 };
                 file = Some(file_del_cue(uri, &nome));
+            }
+            // REM DATE 1994
+            "REM" => {
+                if let Some(data) = resto.trim().strip_prefix("DATE") {
+                    anno = valore_cue(data).get(..4).and_then(|a| a.parse::<u32>().ok());
+                }
             }
             "TRACK" => tracce.push(Traccia {
                 numero: resto.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0),
@@ -415,8 +435,10 @@ fn leggi_cue(uri: &str, leggi: Leggi) -> Vec<Voce> {
         }
     }
     let tracce: Vec<_> = tracce.into_iter().filter(|t| t.inizio.is_some()).collect();
-    // La durata dei file serve per l'ultima traccia di ognuno: la leggiamo una volta.
-    let mut durate: std::collections::HashMap<String, Option<u64>> = std::collections::HashMap::new();
+    // Durata, bitrate e dimensione dei file (la durata serve per l'ultima traccia
+    // di ognuno): li leggiamo una volta per file.
+    let mut dati_file: std::collections::HashMap<String, (Option<u64>, Option<u32>, Option<u64>)> =
+        std::collections::HashMap::new();
     let mut voci = Vec::new();
     for (i, traccia) in tracce.iter().enumerate() {
         let Some((file, inizio)) = &traccia.inizio else { continue };
@@ -440,12 +462,15 @@ fn leggi_cue(uri: &str, leggi: Leggi) -> Vec<Voce> {
             Some(e) => format!("{e} - {titolo}"),
             None => titolo.clone(),
         };
+        let (durata_file, bitrate, dimensione) = *dati_file.entry(file.clone()).or_insert_with(|| {
+            percorso(file).map_or((None, None, None), |p| {
+                let tag = leggi_tag(&p);
+                (tag.durata, tag.bitrate, std::fs::metadata(&p).ok().map(|m| m.len()))
+            })
+        });
         let durata = match fine {
             Some(f) => Some((f - inizio).round() as u64),
-            None => durate
-                .entry(file.clone())
-                .or_insert_with(|| percorso(file).and_then(|p| leggi_tag(&p).durata))
-                .map(|d| (d as f64 - inizio).round() as u64),
+            None => durata_file.map(|d| (d as f64 - inizio).round() as u64),
         };
         voci.push(Voce {
             uri: file.clone(),
@@ -457,6 +482,9 @@ fn leggi_cue(uri: &str, leggi: Leggi) -> Vec<Voce> {
             album: disco.clone(),
             numero: Some(traccia.numero).filter(|n| *n > 0),
             titolo: Some(titolo),
+            anno,
+            bitrate,
+            dimensione,
             ..Voce::default()
         });
     }
@@ -768,6 +796,7 @@ mod test {
         assert_eq!(nomi, ["Gruppo - Prima", "Ospite - Città", "Gruppo - Disco 03"]);
         assert_eq!(voci[1].artista_album(), "Ospite – Il disco");
         assert_eq!((voci[1].numero, voci[1].titolo_o_nome()), (Some(2), "Città"));
+        assert_eq!(voci[0].anno, None);
         assert!(voci.iter().all(|v| v.uri.ends_with("album/Disco.flac") && v.origine.is_none()));
         assert_eq!(voci[0].tratto, Some(Tratto { inizio: 0.0, fine: Some(240.0 + 37.0 / 75.0) }));
         assert_eq!(voci[1].durata, Some(210));
