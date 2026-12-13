@@ -192,7 +192,7 @@ impl Rustabile {
         let Some(voce) = self.coda.voci.get(indice) else {
             return;
         };
-        let (uri, nome, id) = (voce.uri.clone(), voce.nome.clone(), voce.id);
+        let (uri, nome, id, tratto) = (voce.uri.clone(), voce.nome.clone(), voce.id, voce.tratto);
         self.giro.segna(id);
         self.coda.corrente = Some(indice);
         self.livelli.dimentica();
@@ -202,7 +202,7 @@ impl Rustabile {
         self.posizione = 0.0;
         self.durata = None;
         self.barra = 0.0;
-        if let Err(e) = self.audio.suona(&uri, &nome) {
+        if let Err(e) = self.audio.suona(&uri, &nome, tratto) {
             self.avvisa(e.message());
         }
     }
@@ -327,13 +327,23 @@ impl Rustabile {
 
     /// Sposta nel Cestino il file del brano in corso, lo toglie dalla playlist e
     /// passa al successivo. Una radio non è un file: la togliamo solo dalla playlist.
+    /// Nemmeno una traccia di .cue: il suo file contiene tutto il disco.
     fn cestina(&mut self) {
         let Some(i) = self.coda.corrente else { return };
         let Voce {
-            uri, nome, origine, ..
+            uri,
+            nome,
+            origine,
+            tratto,
+            ..
         } = self.coda.voci[i].clone();
         self.audio.chiudi();
-        let file = percorso(&uri);
+        let messaggio = if tratto.is_some() {
+            Testo::ToltoDalDisco
+        } else {
+            Testo::SpostatoNelCestino
+        };
+        let file = percorso(&uri).filter(|_| tratto.is_none());
         let mut da_dove = String::new();
         if let Some(p) = &file {
             // Windows può tenere il file aperto ancora per un attimo.
@@ -376,7 +386,7 @@ impl Rustabile {
                 self.titolo = t(Testo::TrascinaQui).into();
             }
         }
-        self.avvisa(format!("{} {nome}{da_dove}", t(Testo::SpostatoNelCestino)));
+        self.avvisa(format!("{} {nome}{da_dove}", t(messaggio)));
     }
 
     fn avvisa(&mut self, testo: impl Into<String>) {
@@ -471,7 +481,7 @@ impl Rustabile {
         if Eventi::preso(&eventi.indietro) {
             self.indietro();
         }
-        if Eventi::preso(&eventi.finito) {
+        if Eventi::preso(&eventi.finito) || self.audio.fine_del_pezzo() {
             self.avanti();
         } else if Eventi::preso(&eventi.errore) {
             eprintln!("Errore di riproduzione: {}", self.titolo);
