@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{
+use objc2_app_kit::{NSLayoutConstraint, NSStackViewDistribution, 
     NSAlert, NSApplication, NSApplicationDelegate, NSBackingStoreType, NSButton, NSButtonType, NSControlStateValueOff,
     NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSFont, NSFontWeightBold, NSLayoutAttribute,
     NSLayoutConstraintOrientation, NSLineBreakMode, NSMenuItem, NSPopUpButton, NSSavePanel, NSScrollView, NSSlider,
@@ -27,7 +27,10 @@ use crate::vu::Vu;
 const CODICI_LINGUA: [&str; 7] = ["auto", "it", "en", "de", "es", "fr", "pt"];
 const LARGHEZZA: f64 = 480.0;
 /// Oltre questo numero di voci l'elenco scorre.
-const VOCI_A_VISTA: usize = 8;
+/// L'elenco della playlist si apre alto così; poi si allarga trascinando la finestra.
+const VOCI_A_VISTA: usize = 12;
+/// Più basso di così l'elenco non va.
+const VOCI_MINIME: usize = 3;
 const ALTEZZA_VOCE: f64 = 22.0;
 
 /// Il contenuto di un file o di un indirizzo (per le playlist online).
@@ -66,6 +69,8 @@ struct Viste {
     pannello: Retained<NSStackView>,
     scorrimento: Retained<NSScrollView>,
     tabella: Retained<NSTableView>,
+    /// L'altezza dell'elenco: debole, così trascinando la finestra vince lei.
+    altezza_lista: Retained<NSLayoutConstraint>,
     brani: Retained<NSTextField>,
     tutto: Retained<NSStackView>,
 }
@@ -87,7 +92,7 @@ struct Rustabile {
     da_salvare: bool,
     v: Viste,
     /// Quanto è alta la finestra adesso: cambia solo quando cambia quello che si vede.
-    forma: (bool, bool, usize),
+    forma: (bool, bool),
 }
 
 thread_local! {
@@ -388,15 +393,35 @@ impl Rustabile {
 
         let mostra_playlist = self.impostazioni.mostra_playlist;
         v.pannello.setHidden(!mostra_playlist);
-        let voci = self.coda.voci.len().min(VOCI_A_VISTA);
-        let forma = (mostra_playlist, !v.riga_radio.isHidden(), voci);
+        let forma = (mostra_playlist, !v.riga_radio.isHidden());
+        let larga = v.finestra.contentView().map_or(LARGHEZZA, |c| c.frame().size.width).max(LARGHEZZA);
         if forma != self.forma {
+            // La finestra prende l'altezza del contenuto; con la playlist aperta
+            // si può poi allungare, senza la playlist no.
             self.forma = forma;
-            let alta = voci.max(1) as f64 * (ALTEZZA_VOCE + 2.0) + 4.0;
-            rb::misura(&v.scorrimento, None, Some(alta));
+            let lista = match self.impostazioni.altezza_playlist {
+                0 => altezza_righe(VOCI_A_VISTA),
+                h => f64::from(h).max(altezza_righe(VOCI_MINIME)),
+            };
+            v.altezza_lista.setConstant(lista);
             v.tutto.layoutSubtreeIfNeeded();
             let altezza = v.tutto.fittingSize().height + 20.0;
-            v.finestra.setContentSize(NSSize::new(LARGHEZZA, altezza));
+            let (minima, massima) = if mostra_playlist {
+                (altezza - lista + altezza_righe(VOCI_MINIME), 100_000.0)
+            } else {
+                (altezza, altezza)
+            };
+            v.finestra.setContentMinSize(NSSize::new(LARGHEZZA, minima));
+            v.finestra.setContentMaxSize(NSSize::new(100_000.0, massima));
+            v.finestra.setContentSize(NSSize::new(larga, altezza));
+        } else if mostra_playlist && !v.finestra.inLiveResize() {
+            // Finestra allungata a mano: l'elenco ricorda la nuova altezza.
+            let alta = v.scorrimento.frame().size.height.round();
+            if (alta - v.altezza_lista.constant()).abs() >= 1.0 {
+                v.altezza_lista.setConstant(alta);
+                self.impostazioni.altezza_playlist = alta as u32;
+                self.da_salvare = true;
+            }
         }
     }
 }
@@ -777,6 +802,11 @@ fn interruttore(mtm: MainThreadMarker, d: &Delegato, icona: &str, descrizione: &
     p
 }
 
+/// Quanto è alto l'elenco con `n` righe a vista.
+fn altezza_righe(n: usize) -> f64 {
+    n as f64 * (ALTEZZA_VOCE + 2.0) + 4.0
+}
+
 fn crea_finestra(d: &Delegato) {
     let mtm = d.mtm();
     let dest: Option<&AnyObject> = Some(d);
@@ -786,7 +816,10 @@ fn crea_finestra(d: &Delegato) {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(LARGHEZZA, 200.0)),
-            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable,
+            NSWindowStyleMask::Titled
+                | NSWindowStyleMask::Closable
+                | NSWindowStyleMask::Miniaturizable
+                | NSWindowStyleMask::Resizable,
             NSBackingStoreType::Buffered,
             false,
         )
@@ -876,13 +909,25 @@ fn crea_finestra(d: &Delegato) {
     let svuota = rb::pulsante(mtm, t(Testo::Svuota), None, dest, sel!(svuota:));
     svuota.setBordered(false);
     piede.addArrangedSubview(&svuota);
+    let altezza_lista = scorrimento.heightAnchor().constraintEqualToConstant(altezza_righe(VOCI_A_VISTA));
+    altezza_lista.setPriority(200.0);
+    altezza_lista.setActive(true);
+    scorrimento
+        .heightAnchor()
+        .constraintGreaterThanOrEqualToConstant(altezza_righe(VOCI_MINIME))
+        .setActive(true);
+    scorrimento.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Vertical);
     let pannello = rb::pila(mtm, true, 4.0);
+    pannello.setDistribution(NSStackViewDistribution::Fill);
+    pannello.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Vertical);
     pannello.addArrangedSubview(&scorrimento);
     pannello.addArrangedSubview(&piede);
     rb::stessa_larghezza(&scorrimento, &pannello);
     rb::stessa_larghezza(&piede, &pannello);
 
     let tutto = rb::pila(mtm, true, 4.0);
+    // Allungando la finestra cresce solo l'elenco.
+    tutto.setDistribution(NSStackViewDistribution::Fill);
     tutto.setAlignment(NSLayoutAttribute::Leading);
     for v in [&*tempo as &NSView, &titolo, &dettagli, &vu, &riga_barra, &comandi, &riga_radio, &pannello] {
         tutto.addArrangedSubview(v);
@@ -942,10 +987,11 @@ fn crea_finestra(d: &Delegato) {
             pannello,
             scorrimento,
             tabella,
+            altezza_lista,
             brani,
             tutto,
         },
-        forma: (false, false, usize::MAX),
+        forma: (true, true),
     };
     r.aggiorna_elenco();
     r.mostra();

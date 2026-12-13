@@ -20,6 +20,8 @@ pub struct Impostazioni {
     /// Lingua dell'interfaccia: "auto" (quella del desktop) o "it", "en", "de", "es", "fr", "pt".
     pub lingua: String,
     pub volume: f64,
+    /// Altezza in punti dell'elenco della playlist scelta trascinando la finestra (0 = quella iniziale).
+    pub altezza_playlist: u32,
 }
 
 impl Default for Impostazioni {
@@ -33,6 +35,7 @@ impl Default for Impostazioni {
             riprendi: true,
             lingua: "auto".into(),
             volume: 0.8,
+            altezza_playlist: 0,
         }
     }
 }
@@ -80,6 +83,7 @@ impl Impostazioni {
                 "riprendi" => imp.riprendi = valore.parse().unwrap_or(true),
                 "lingua" => imp.lingua = valore.to_string(),
                 "volume" => imp.volume = valore.parse().unwrap_or(0.8),
+                "altezza_playlist" => imp.altezza_playlist = valore.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -88,7 +92,7 @@ impl Impostazioni {
 
     fn testo(&self) -> String {
         format!(
-            "{GRUPPO}\ntrascina_suona={}\nmostra_playlist={}\ncasuale={}\nripeti={}\nin_primo_piano={}\nriprendi={}\nlingua={}\nvolume={}\n",
+            "{GRUPPO}\ntrascina_suona={}\nmostra_playlist={}\ncasuale={}\nripeti={}\nin_primo_piano={}\nriprendi={}\nlingua={}\nvolume={}\naltezza_playlist={}\n",
             self.trascina_suona,
             self.mostra_playlist,
             self.casuale,
@@ -96,7 +100,8 @@ impl Impostazioni {
             self.in_primo_piano,
             self.riprendi,
             self.lingua,
-            self.volume
+            self.volume,
+            self.altezza_playlist
         )
     }
 }
