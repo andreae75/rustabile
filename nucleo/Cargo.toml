@@ -7,4 +7,5 @@ license = "MIT"
 
 [dependencies]
 dirs = "6"
+lofty = "0.26.0"
 url = "2"

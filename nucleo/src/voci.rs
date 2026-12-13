@@ -26,7 +26,7 @@ pub struct Tratto {
 pub type Leggi<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 
 /// Una voce della playlist: un file locale o uno stream radio, sempre come URI.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Voce {
     /// Numero di serie, dato quando entra in playlist: resta suo anche se la sposti.
     pub id: u64,
@@ -39,6 +39,111 @@ pub struct Voce {
     pub origine: Option<PathBuf>,
     /// Per le tracce di un .cue: il pezzo del file da suonare.
     pub tratto: Option<Tratto>,
+    /// Dai tag del file (o dal .cue), per le colonne della playlist.
+    pub artista: Option<String>,
+    pub album: Option<String>,
+    pub numero: Option<u32>,
+    pub titolo: Option<String>,
+}
+
+/// Quello che i tag di un file dicono del brano.
+#[derive(Default)]
+struct Tag {
+    artista: Option<String>,
+    album: Option<String>,
+    numero: Option<u32>,
+    titolo: Option<String>,
+    durata: Option<u64>,
+}
+
+/// Legge i tag (ID3, Vorbis, MP4…) e la durata di un file audio locale.
+fn leggi_tag(file: &Path) -> Tag {
+    use lofty::file::{AudioFile, TaggedFileExt};
+    use lofty::tag::Accessor;
+    let Ok(letto) = lofty::read_from_path(file) else {
+        return Tag::default();
+    };
+    let pieno = |s: Option<std::borrow::Cow<str>>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let durata = Some(letto.properties().duration().as_secs()).filter(|s| *s > 0);
+    match letto.primary_tag().or_else(|| letto.first_tag()) {
+        Some(tag) => Tag {
+            artista: pieno(tag.artist()),
+            album: pieno(tag.album()),
+            numero: tag.track(),
+            titolo: pieno(tag.title()),
+            durata,
+        },
+        None => Tag { durata, ..Tag::default() },
+    }
+}
+
+/// Senza tag: "01 - Titolo.mp3" dà numero e titolo.
+fn numero_dal_nome(nome: &str) -> Option<(u32, String)> {
+    let cifre: String = nome.chars().take_while(char::is_ascii_digit).collect();
+    if cifre.is_empty() || cifre.len() > 3 {
+        return None;
+    }
+    let resto = nome[cifre.len()..].trim_start_matches([' ', '-', '.', '_']).trim();
+    if resto.is_empty() {
+        return None;
+    }
+    Some((cifre.parse().ok()?, resto.to_string()))
+}
+
+impl Voce {
+    /// Un file audio locale con quello che dicono i suoi tag.
+    fn da_file(uri: &str) -> Voce {
+        let mut voce = Voce {
+            uri: uri.to_string(),
+            nome: nome_da_uri(uri),
+            ..Voce::default()
+        };
+        voce.completa_dai_tag();
+        voce
+    }
+
+    /// Riempie colonne e durata dai tag, senza toccare quello che già c'è.
+    /// Il nome diventa "Artista - Titolo" solo se veniva dal nome del file.
+    fn completa_dai_tag(&mut self) {
+        let Some(file) = percorso(&self.uri) else { return };
+        let tag = leggi_tag(&file);
+        // Il nome cambia solo se veniva dal nome del file e i tag hanno il titolo.
+        let dal_nome = self.nome == nome_da_uri(&self.uri) && tag.titolo.is_some();
+        if tag.titolo.is_none()
+            && let Some((n, titolo)) = numero_dal_nome(&self.nome)
+        {
+            self.numero.get_or_insert(n);
+            self.titolo.get_or_insert(titolo);
+        }
+        if self.durata.is_none() {
+            self.durata = tag.durata;
+        }
+        self.artista = self.artista.take().or(tag.artista);
+        self.album = self.album.take().or(tag.album);
+        self.numero = self.numero.or(tag.numero);
+        self.titolo = self.titolo.take().or(tag.titolo);
+        if dal_nome && let Some(titolo) = &self.titolo {
+            self.nome = match &self.artista {
+                Some(a) => format!("{a} - {titolo}"),
+                None => titolo.clone(),
+            };
+        }
+    }
+
+    /// La colonna "Artista / album": "Artista – Album", o quello che si sa.
+    pub fn artista_album(&self) -> String {
+        match (&self.artista, &self.album) {
+            (Some(a), Some(b)) => format!("{a} – {b}"),
+            (Some(a), None) => a.clone(),
+            (None, Some(b)) => b.clone(),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// La colonna "Titolo": il titolo dei tag, altrimenti il nome.
+    pub fn titolo_o_nome(&self) -> &str {
+        self.titolo.as_deref().unwrap_or(&self.nome)
+    }
 }
 
 /// Il percorso sul disco di un URI `file://`; `None` per gli indirizzi di rete.
@@ -137,13 +242,19 @@ fn leggi_playlist(uri: &str, leggi: Leggi) -> Vec<Voce> {
     // I file salvati da Windows possono iniziare con il "BOM": non fa parte del testo.
     let testo = testo.trim_start_matches('\u{feff}');
     let origine = percorso(uri);
-    let voce = |uri: String, nome: String, durata: Option<u64>, tratto: Option<Tratto>| Voce {
-        id: 0,
-        uri,
-        nome,
-        durata,
-        origine: origine.clone(),
-        tratto,
+    let voce = |uri: String, nome: String, durata: Option<u64>, tratto: Option<Tratto>| {
+        let mut v = Voce {
+            uri,
+            nome,
+            durata,
+            origine: origine.clone(),
+            tratto,
+            ..Voce::default()
+        };
+        if tratto.is_none() {
+            v.completa_dai_tag();
+        }
+        v
     };
     // Nelle playlist -1 (o 0) vuol dire "durata sconosciuta".
     let secondi = |t: &str| t.trim().parse::<u64>().ok().filter(|s| *s > 0);
@@ -263,7 +374,7 @@ fn leggi_cue(uri: &str, leggi: Leggi) -> Vec<Voce> {
         inizio: Option<(String, f64)>,
     }
     let mut tracce: Vec<Traccia> = Vec::new();
-    let (mut esecutore_disco, mut file) = (None, None::<String>);
+    let (mut esecutore_disco, mut disco, mut file) = (None, None, None::<String>);
     for riga in testo_cue(&byte).lines() {
         let (comando, resto) = riga.trim().split_once(char::is_whitespace).unwrap_or((riga.trim(), ""));
         match comando.to_ascii_uppercase().as_str() {
@@ -283,11 +394,10 @@ fn leggi_cue(uri: &str, leggi: Leggi) -> Vec<Voce> {
                 esecutore: None,
                 inizio: None,
             }),
-            "TITLE" => {
-                if let Some(t) = tracce.last_mut() {
-                    t.titolo = Some(valore_cue(resto));
-                }
-            }
+            "TITLE" => match tracce.last_mut() {
+                Some(t) => t.titolo = Some(valore_cue(resto)),
+                None => disco = Some(valore_cue(resto)).filter(|d| !d.is_empty()),
+            },
             "PERFORMER" => match tracce.last_mut() {
                 Some(t) => t.esecutore = Some(valore_cue(resto)),
                 None => esecutore_disco = Some(valore_cue(resto)),
@@ -305,6 +415,8 @@ fn leggi_cue(uri: &str, leggi: Leggi) -> Vec<Voce> {
         }
     }
     let tracce: Vec<_> = tracce.into_iter().filter(|t| t.inizio.is_some()).collect();
+    // La durata dei file serve per l'ultima traccia di ognuno: la leggiamo una volta.
+    let mut durate: std::collections::HashMap<String, Option<u64>> = std::collections::HashMap::new();
     let mut voci = Vec::new();
     for (i, traccia) in tracce.iter().enumerate() {
         let Some((file, inizio)) = &traccia.inizio else { continue };
@@ -319,18 +431,33 @@ fn leggi_cue(uri: &str, leggi: Leggi) -> Vec<Voce> {
             .clone()
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| format!("{} {:02}", nome_da_uri(file), traccia.numero));
-        let nome = match traccia.esecutore.as_ref().or(esecutore_disco.as_ref()) {
-            Some(e) if !e.is_empty() => format!("{e} - {titolo}"),
-            _ => titolo,
+        let artista = traccia
+            .esecutore
+            .clone()
+            .or_else(|| esecutore_disco.clone())
+            .filter(|e| !e.is_empty());
+        let nome = match &artista {
+            Some(e) => format!("{e} - {titolo}"),
+            None => titolo.clone(),
+        };
+        let durata = match fine {
+            Some(f) => Some((f - inizio).round() as u64),
+            None => durate
+                .entry(file.clone())
+                .or_insert_with(|| percorso(file).and_then(|p| leggi_tag(&p).durata))
+                .map(|d| (d as f64 - inizio).round() as u64),
         };
         voci.push(Voce {
-            id: 0,
             uri: file.clone(),
             nome,
-            durata: fine.map(|f| (f - inizio).round() as u64).filter(|d| *d > 0),
-            // Il .cue non va mai riscritto, e il file è di tutto il disco.
-            origine: None,
+            durata: durata.filter(|d| *d > 0),
+            // Il .cue non va mai riscritto, e il file è di tutto il disco: niente origine.
             tratto: Some(Tratto { inizio: *inizio, fine }),
+            artista,
+            album: disco.clone(),
+            numero: Some(traccia.numero).filter(|n| *n > 0),
+            titolo: Some(titolo),
+            ..Voce::default()
         });
     }
     voci
@@ -496,16 +623,15 @@ fn raccogli_file(uri: &str, leggi: Leggi, risultato: &mut Vec<Voce>) {
         risultato.extend(leggi_playlist(uri, leggi));
     } else if est == ESTENSIONE_CUE {
         risultato.extend(leggi_cue(uri, leggi));
-    } else if percorso(uri).is_none() || ESTENSIONI_AUDIO.contains(&est.as_str()) {
-        // File audio locale, oppure indirizzo di uno stream.
+    } else if percorso(uri).is_none() {
+        // L'indirizzo di uno stream.
         risultato.push(Voce {
-            id: 0,
             uri: uri.to_string(),
             nome: nome_da_uri(uri),
-            durata: None,
-            origine: None,
-            tratto: None,
+            ..Voce::default()
         });
+    } else if ESTENSIONI_AUDIO.contains(&est.as_str()) {
+        risultato.push(Voce::da_file(uri));
     }
 }
 
@@ -543,6 +669,8 @@ mod test {
         let voci = voci_di(&d.join("album"));
         let nomi: Vec<_> = voci.iter().map(|v| v.nome.as_str()).collect();
         assert_eq!(nomi, ["01 - Uno", "02 - Due"]);
+        // File senza tag: numero e titolo dal nome.
+        assert_eq!((voci[1].numero, voci[1].titolo_o_nome()), (Some(2), "Due"));
     }
 
     #[test]
@@ -638,6 +766,8 @@ mod test {
         let voci = voci_di(&d.join("album/Disco.cue"));
         let nomi: Vec<_> = voci.iter().map(|v| v.nome.as_str()).collect();
         assert_eq!(nomi, ["Gruppo - Prima", "Ospite - Città", "Gruppo - Disco 03"]);
+        assert_eq!(voci[1].artista_album(), "Ospite – Il disco");
+        assert_eq!((voci[1].numero, voci[1].titolo_o_nome()), (Some(2), "Città"));
         assert!(voci.iter().all(|v| v.uri.ends_with("album/Disco.flac") && v.origine.is_none()));
         assert_eq!(voci[0].tratto, Some(Tratto { inizio: 0.0, fine: Some(240.0 + 37.0 / 75.0) }));
         assert_eq!(voci[1].durata, Some(210));

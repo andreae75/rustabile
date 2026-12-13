@@ -46,13 +46,18 @@ pub fn salva<'a>(
             .origine
             .as_ref()
             .map_or(String::new(), |p| pulito(&p.to_string_lossy()));
-        let tratto = voce.tratto.map_or(String::new(), |t| {
-            format!("\t{}\t{}", t.inizio, t.fine.map_or(String::new(), |f| f.to_string()))
+        let testo_di = |s: &Option<String>| s.as_deref().map_or(String::new(), pulito);
+        let (inizio, fine) = voce.tratto.map_or((String::new(), String::new()), |t| {
+            (t.inizio.to_string(), t.fine.map_or(String::new(), |f| f.to_string()))
         });
         testo.push_str(&format!(
-            "{}\t{durata}\t{origine}\t{}{tratto}\n",
+            "{}\t{durata}\t{origine}\t{}\t{inizio}\t{fine}\t{}\t{}\t{}\t{}\n",
             voce.uri,
-            pulito(&voce.nome)
+            pulito(&voce.nome),
+            testo_di(&voce.artista),
+            testo_di(&voce.album),
+            voce.numero.map_or(String::new(), |n| n.to_string()),
+            testo_di(&voce.titolo),
         ));
     }
     if let Some(cartella) = file.parent() {
@@ -73,18 +78,24 @@ pub fn carica(file: &Path) -> Option<Sessione> {
             let mut campi = riga.split('\t');
             let (uri, durata, origine, nome) =
                 (campi.next()?, campi.next()?, campi.next()?, campi.next()?);
-            // Le sessioni salvate prima del .cue non hanno le ultime due colonne.
-            let tratto = campi.next().and_then(|s| s.parse().ok()).map(|inizio| Tratto {
+            // Le sessioni salvate prima del .cue e delle colonne non hanno gli ultimi campi.
+            let mut dopo = || campi.next().filter(|s| !s.is_empty());
+            let (inizio, fine) = (dopo(), dopo());
+            let tratto = inizio.and_then(|s| s.parse().ok()).map(|inizio| Tratto {
                 inizio,
-                fine: campi.next().and_then(|s| s.parse().ok()),
+                fine: fine.and_then(|s| s.parse().ok()),
             });
             Some(Voce {
-                id: 0,
                 uri: uri.to_string(),
                 nome: nome.to_string(),
                 durata: durata.parse().ok(),
                 origine: (!origine.is_empty()).then(|| origine.into()),
                 tratto,
+                artista: dopo().map(String::from),
+                album: dopo().map(String::from),
+                numero: dopo().and_then(|s| s.parse().ok()),
+                titolo: dopo().map(String::from),
+                ..Voce::default()
             })
         })
         .collect();
@@ -108,21 +119,22 @@ mod test {
             .join(format!("rustabile-sessione-{}", std::process::id()))
             .join("s.tsv");
         let voce = |nome: &str, origine: Option<&str>| Voce {
-            id: 0,
             uri: format!("file:///musica/{nome}.mp3"),
             nome: nome.into(),
-            durata: None,
             origine: origine.map(Into::into),
-            tratto: None,
+            ..Voce::default()
         };
         let mut traccia = voce("tre", None);
         traccia.tratto = Some(Tratto { inizio: 12.5, fine: None });
+        traccia.album = Some("Disco".into());
+        traccia.numero = Some(3);
         let voci = [voce("uno", None), voce("due", Some("/liste/a.m3u")), traccia];
         salva(&file, voci.iter().map(|v| (v, Some(61))), Some(1), 42).unwrap();
         let s = carica(&file).unwrap();
         assert_eq!((s.corrente, s.secondi, s.voci.len()), (Some(1), 42, 3));
         assert_eq!(s.voci[2].tratto, Some(Tratto { inizio: 12.5, fine: None }));
         assert_eq!(s.voci[1].tratto, None);
+        assert_eq!((s.voci[2].album.as_deref(), s.voci[2].numero, s.voci[2].artista.as_deref()), (Some("Disco"), Some(3), None));
         assert_eq!(s.voci[1].nome, "due");
         assert_eq!(s.voci[1].durata, Some(61));
         assert_eq!(
