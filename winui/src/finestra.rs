@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use rustabile_nucleo::livelli::{Canale, TACCHE, colore};
 use rustabile_nucleo::ordine::Giro;
 use rustabile_nucleo::voci::{self, percorso, uri_da_percorso};
+use rustabile_nucleo::qualita::testo_durata;
 use rustabile_nucleo::{Coda, Impostazioni, Qualita, Testo, Voce, lingua, mm_ss, t};
 use windows::Web::Http::HttpClient;
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
@@ -694,9 +695,19 @@ impl Rustabile {
             return View::empty();
         }
         // Solo le righe a vista vengono create: regge migliaia di radio.
-        let righe: Rc<Vec<String>> = Rc::new(
-            (0..self.coda.voci.len())
-                .map(|i| self.coda.testo_riga(i))
+        // Una griglia: in corso, artista / album, numero, titolo, durata.
+        let righe: Rc<Vec<[String; 4]>> = Rc::new(
+            self.coda
+                .voci
+                .iter()
+                .map(|v| {
+                    [
+                        v.artista_album(),
+                        v.numero.map_or(String::new(), |n| format!("{n:02}")),
+                        v.titolo_o_nome().to_string(),
+                        testo_durata(v.durata),
+                    ]
+                })
                 .collect(),
         );
         let corrente = self.coda.corrente;
@@ -707,31 +718,51 @@ impl Rustabile {
             |i| i as u64,
             move |i| {
                 let suona = suona.clone();
-                let segno = if corrente == Some(i) { "▶ " } else { "    " };
+                let [album, numero, titolo, durata] = &righe[i];
+                let segno = if corrente == Some(i) { "▶" } else { "" };
                 Button::new()
                     .style(ButtonStyle::Subtle)
-                    .horizontal_content_alignment(HorizontalAlignment::Left)
+                    .horizontal_content_alignment(HorizontalAlignment::Stretch)
                     .on_click(move || {
                         let _ = suona.call(i);
                     })
                     .width(LARGHEZZA - 40.0)
-                    .content(
-                        TextBlock::new()
-                            .text(format!("{segno}{}", righe[i]))
-                            .text_trimming(TextTrimming::CharacterEllipsis),
-                    )
+                    .content(riga_griglia(
+                        [
+                            segno.to_string(),
+                            album.clone(),
+                            numero.clone(),
+                            titolo.clone(),
+                            durata.clone(),
+                        ],
+                        false,
+                    ))
             },
+        );
+        // L'intestazione ha le stesse colonne; il margine segue quello dei pulsanti.
+        let intestazione = riga_griglia(
+            [
+                String::new(),
+                t(Testo::ColonnaArtistaAlbum).into(),
+                t(Testo::ColonnaNumero).into(),
+                t(Testo::ColonnaTitolo).into(),
+                t(Testo::ColonnaDurata).into(),
+            ],
+            true,
         );
         let n = self.coda.voci.len();
         Grid::new()
-            .rows([GridLength::STAR, GridLength::Auto])
+            .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .grid_row(4)
             .children((
-                ScrollViewer::new().content(ItemsRepeater::new().virtual_source(sorgente)),
+                intestazione,
+                ScrollViewer::new()
+                    .grid_row(1)
+                    .content(ItemsRepeater::new().virtual_source(sorgente)),
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(12.0)
-                    .grid_row(1)
+                    .grid_row(2)
                     .children((
                         TextBlock::new()
                             .text(lingua::brani(n))
@@ -1055,4 +1086,44 @@ pub fn avvia() {
     if let Err(e) = App::run_component::<Rustabile>(()) {
         eprintln!("Impossibile aprire la finestra: {e}");
     }
+}
+
+/// Una riga della griglia della playlist: in corso, artista / album, numero,
+/// titolo, durata. Le stesse colonne servono per l'intestazione.
+fn riga_griglia(campi: [String; 5], intestazione: bool) -> View {
+    let [segno, album, numero, titolo, durata] = campi;
+    let cella = |testo: String, colonna: i32| {
+        TextBlock::new()
+            .text(testo)
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .vertical_alignment(VerticalAlignment::Center)
+            .grid_column(colonna)
+    };
+    let griglia = Grid::new();
+    // L'intestazione sta sopra la lista, allineata al testo dentro i pulsanti.
+    let griglia = if intestazione {
+        griglia
+            .width(LARGHEZZA - 62.0)
+            .margin(Thickness::new(11.0, 0.0, 11.0, 2.0))
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .opacity(0.7)
+    } else {
+        griglia
+    };
+    griglia
+        .columns([
+            GridLength::Pixel(18.0),
+            GridLength::Star(1.0),
+            GridLength::Pixel(30.0),
+            GridLength::Star(1.0),
+            GridLength::Pixel(48.0),
+        ])
+        .column_spacing(8.0)
+        .children((
+            cella(segno, 0),
+            cella(album, 1),
+            cella(numero, 2).horizontal_alignment(HorizontalAlignment::Right),
+            cella(titolo, 3),
+            cella(durata, 4).horizontal_alignment(HorizontalAlignment::Right),
+        ))
 }
