@@ -17,7 +17,8 @@ use gst::prelude::*;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use rustabile_nucleo::qualita::testo_durata;
-use rustabile_nucleo::voci;
+use rustabile_nucleo::colonne;
+use rustabile_nucleo::voci::{self, Tratto};
 use rustabile_nucleo::{
     Coda, Impostazioni, Qualita, Testo, Voce, lingua, mm_ss, ordine, sessione, t,
 };
@@ -49,6 +50,9 @@ struct Stato {
     riprendi: Option<(usize, u64)>,
     /// Il secondo a cui saltare appena il brano è pronto.
     salta_a: Option<u64>,
+    /// Una traccia di .cue non parte dall'inizio del file: si carica in pausa, si salta
+    /// al suo punto e solo allora si suona, per non sentire l'inizio del disco.
+    avvia_da: Option<f64>,
     qualita: Qualita,
     impostazioni: Impostazioni,
     /// Il pannello playlist: una griglia (numero, titolo, durata) su questo elenco.
@@ -108,7 +112,14 @@ impl Stato {
         let _ = self.playbin.set_state(gst::State::Null);
         self.vu.dimentica();
         self.playbin.set_property("uri", voce.uri.as_str());
-        let _ = self.playbin.set_state(gst::State::Playing);
+        // Una traccia che non comincia a zero parte in pausa: si salta al suo punto
+        // appena il file è pronto (vedi `AsyncDone`) e poi si suona.
+        self.avvia_da = voce.tratto.map(|t| t.inizio).filter(|i| *i > 0.0);
+        let _ = self.playbin.set_state(if self.avvia_da.is_some() {
+            gst::State::Paused
+        } else {
+            gst::State::Playing
+        });
 
         self.qualita = Qualita::per(&voce.uri);
         self.dettagli.set_label("");
@@ -130,7 +141,7 @@ impl Stato {
         self.aggiorna_riga(indice);
         // Scorri l'elenco solo se il brano non è già a vista (per esempio col "avanti"
         // automatico): se l'hai appena cliccato, l'elenco deve restare fermo.
-        if !self.segno.numeri.borrow().contains_key(&(indice as u32)) {
+        if !self.segno.a_vista(indice as u32) {
             self.vista
                 .scroll_to(indice as u32, None, gtk::ListScrollFlags::NONE, None);
         }
@@ -141,29 +152,103 @@ impl Stato {
         self.coda.voci[da..]
             .iter()
             .map(|v| {
-                glib::BoxedAnyObject::new(Riga {
-                    uri: v.uri.clone(),
-                    nome: v.nome.clone(),
-                })
+                glib::BoxedAnyObject::new(Riga { voce: v.clone() })
             })
             .collect()
     }
 
-    /// Aggiorna il segno ▶ di una riga cambiando solo il testo della sua etichetta.
-    /// Non tocchiamo l'elenco: sostituire un elemento farebbe ricreare la riga
-    /// alla griglia, che perde il punto in cui eri e fa saltare la lista.
+    /// Riscrive le celle a vista di una riga (il segno ▶, la posizione): cambiamo solo
+    /// il testo delle etichette. Non tocchiamo l'elenco: sostituire un elemento farebbe
+    /// ricreare la riga alla griglia, che perde il punto in cui eri e fa saltare la lista.
     fn aggiorna_riga(&self, i: usize) {
-        let etichetta = self
-            .segno
-            .numeri
-            .borrow()
-            .get(&(i as u32))
-            .and_then(|w| w.upgrade());
-        if let Some(etichetta) = etichetta {
-            etichetta.set_label(&numero_o_segno(
-                i as u32,
-                self.segno.corrente.get() == Some(i as u32),
-            ));
+        let Some(voce) = self.coda.voci.get(i) else {
+            return;
+        };
+        let in_corso = self.segno.corrente.get() == Some(i as u32);
+        for ((posizione, id), etichetta) in self.segno.celle.borrow().iter() {
+            if *posizione == i as u32 {
+                if let Some(etichetta) = etichetta.upgrade() {
+                    self.scrivi_cella(id, voce, i, in_corso, &etichetta);
+                }
+            }
+        }
+    }
+
+    /// Cosa scrive la colonna `id` per la voce `i`. La durata, se il file non la
+    /// dichiarava, è quella letta in sottofondo.
+    fn scrivi_cella(&self, id: &str, voce: &Voce, i: usize, in_corso: bool, etichetta: &gtk::Label) {
+        let testo = if id == "durata" && voce.durata.is_none() && voce.tratto.is_none() {
+            testo_durata(self.segno.durate.nota(&voce.uri))
+        } else {
+            colonne::valore(id, voce, i, in_corso)
+        };
+        if etichetta.label() != testo {
+            etichetta.set_label(&testo);
+        }
+    }
+
+    /// Riscrive le durate delle righe a vista con quello che sappiamo adesso.
+    fn mostra_durate(&self) {
+        for ((posizione, id), etichetta) in self.segno.celle.borrow().iter() {
+            if *id != "durata" {
+                continue;
+            }
+            if let (Some(etichetta), Some(voce)) =
+                (etichetta.upgrade(), self.coda.voci.get(*posizione as usize))
+            {
+                self.scrivi_cella(id, voce, *posizione as usize, false, &etichetta);
+            }
+        }
+    }
+
+    /// Il pezzo di file della voce in corso, se è la traccia di un .cue.
+    fn tratto(&self) -> Option<Tratto> {
+        self.coda
+            .corrente
+            .and_then(|i| self.coda.voci.get(i))
+            .and_then(|v| v.tratto)
+    }
+
+    /// Dove comincia il brano in corso dentro il suo file: 0 se non è di un .cue.
+    fn inizio(&self) -> f64 {
+        self.tratto().map_or(0.0, |t| t.inizio)
+    }
+
+    /// Posizione e durata del brano in corso, contate dall'inizio della traccia.
+    fn tempi(&self) -> Option<(f64, Option<f64>)> {
+        let posizione = self.playbin.query_position::<gst::ClockTime>()?;
+        let nel_file = posizione.mseconds() as f64 / 1000.0;
+        let durata = self
+            .playbin
+            .query_duration::<gst::ClockTime>()
+            .map(|d| d.mseconds() as f64 / 1000.0);
+        Some(match self.tratto() {
+            // L'ultima traccia va fino in fondo al file: la durata si arrotonda, come
+            // nella griglia, perché 15,99 secondi si leggerebbero "5" invece di "6".
+            Some(t) => (
+                (nel_file - t.inizio).max(0.0),
+                t.fine
+                    .or(durata.map(f64::round))
+                    .map(|f| (f - t.inizio).max(0.0)),
+            ),
+            None => (nel_file, durata),
+        })
+    }
+
+    /// Una traccia di .cue finisce dove comincia la prossima, ma il file continua:
+    /// quando si arriva alla sua fine si passa al brano dopo.
+    fn controlla_fine(&mut self) {
+        let Some(fine) = self.tratto().and_then(|t| t.fine) else {
+            return;
+        };
+        if !self.sta_suonando() {
+            return;
+        }
+        let Some(p) = self.playbin.query_position::<gst::ClockTime>() else {
+            return;
+        };
+        if p.mseconds() as f64 / 1000.0 >= fine {
+            self.avanti();
         }
     }
 
@@ -176,7 +261,8 @@ impl Stato {
             voce.id = self.prossimo_id;
         }
         for voce in &nuove {
-            if let Some(secondi) = voce.durata {
+            // Le tracce di un .cue stanno tutte nello stesso file: la durata è per traccia.
+            if let (Some(secondi), None) = (voce.durata, voce.tratto) {
                 self.segno.durate.imposta(&voce.uri, secondi);
             }
         }
@@ -285,8 +371,7 @@ impl Stato {
     /// altrimenti torna al brano precedente.
     fn indietro(&mut self) {
         let Some(i) = self.coda.corrente else { return };
-        let posizione = self.playbin.query_position::<gst::ClockTime>();
-        if posizione.is_some_and(|p| p.seconds() > 3) {
+        if self.tempi().is_some_and(|(p, _)| p > 3.0) {
             self.vai_a(0.0);
             return;
         }
@@ -302,11 +387,18 @@ impl Stato {
 
     fn vai_a(&self, secondi: f64) {
         self.vu.dimentica();
-        let destinazione = gst::ClockTime::from_mseconds((secondi * 1000.0) as u64);
-        let _ = self.playbin.seek_simple(
-            gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
-            destinazione,
-        );
+        // I secondi sono della traccia: in un .cue si somma il punto dove comincia.
+        let destinazione =
+            gst::ClockTime::from_mseconds(((secondi + self.inizio()) * 1000.0) as u64);
+        // Dentro un disco intero il punto deve essere preciso, non il fotogramma vicino.
+        let precisione = if self.tratto().is_some() {
+            gst::SeekFlags::ACCURATE
+        } else {
+            gst::SeekFlags::KEY_UNIT
+        };
+        let _ = self
+            .playbin
+            .seek_simple(gst::SeekFlags::FLUSH | precisione, destinazione);
     }
 
     /// Aggiunge voci in fondo alla playlist e fa partire subito la prima nuova.
@@ -437,16 +529,12 @@ impl Stato {
         let secondi = match self.riprendi {
             Some((_, s)) => s,
             None if self.qualita.radio => 0,
-            None => self
-                .playbin
-                .query_position::<gst::ClockTime>()
-                .map_or(0, |p| p.seconds()),
+            None => self.tempi().map_or(0, |(p, _)| p as u64),
         };
-        let voci = self
-            .coda
-            .voci
-            .iter()
-            .map(|v| (v, self.segno.durate.nota(&v.uri)));
+        let voci = self.coda.voci.iter().map(|v| {
+            let durata = if v.tratto.is_some() { None } else { self.segno.durate.nota(&v.uri) };
+            (v, durata)
+        });
         if let Err(e) = sessione::salva(&sessione::percorso(), voci, self.coda.corrente, secondi) {
             eprintln!("Impossibile salvare la sessione: {e}");
         }
@@ -487,6 +575,15 @@ impl Stato {
         let file = gio::File::for_uri(&self.coda.voci[i].uri);
         let nome = self.coda.voci[i].nome.clone();
 
+        // La traccia di un .cue è un pezzo del file di tutto il disco: il file non si
+        // cestina, la traccia si toglie solo dalla playlist.
+        if self.coda.voci[i].tratto.is_some() {
+            self.rimuovi_voce(i);
+            self.dopo_la_rimozione(i);
+            self.avviso(&format!("{} {nome}", t(Testo::ToltoDalDisco)));
+            return;
+        }
+
         // Fermiamo la riproduzione prima, così il file non è più in uso.
         let _ = self.playbin.set_state(gst::State::Null);
         if file.path().is_some() {
@@ -516,7 +613,9 @@ impl Stato {
 
     /// Salva la playlist come M3U: percorsi completi per i file, indirizzi per le radio.
     fn salva_playlist(&mut self, file: &gio::File) {
-        let testo = self.coda.m3u(|v| self.segno.durate.nota(&v.uri));
+        let testo = self
+            .coda
+            .m3u(|v| if v.tratto.is_some() { None } else { self.segno.durate.nota(&v.uri) });
         let esito = match file.path() {
             Some(p) => std::fs::write(&p, testo).map_err(|e| e.to_string()),
             None => Err("percorso non locale".into()),
@@ -585,7 +684,7 @@ impl Stato {
             if let Some(riga) = self.qualita.riga_radio() {
                 self.titolo.set_label(&format!("{}. {}", i + 1, riga));
             }
-        } else if let Some(titolo) = titolo {
+        } else if let (Some(titolo), None) = (titolo, self.tratto()) {
             self.titolo.set_label(&format!("{}. {}", i + 1, titolo));
         }
         if let Some(codec) = tag.get::<gst::tags::AudioCodec>() {
@@ -631,27 +730,27 @@ impl Stato {
 
     /// Chiamata dal timer: aggiorna tempo e barra di avanzamento.
     fn aggiorna_tempo(&self) {
-        let Some(posizione) = self.playbin.query_position::<gst::ClockTime>() else {
+        let Some((posizione, durata)) = self.tempi() else {
             return;
         };
-        let durata = self.playbin.query_duration::<gst::ClockTime>();
-        self.aggiorna_dettagli(durata);
+        let durata_s = durata.map(|d| d as u64);
+        self.aggiorna_dettagli(durata_s.map(gst::ClockTime::from_seconds));
         // Le radio a volte dichiarano una durata finta: per loro vale sempre "LIVE".
         match durata.filter(|_| !self.qualita.radio) {
             Some(durata) => {
                 if let Some(voce) = self.coda.corrente.and_then(|i| self.coda.voci.get(i)) {
-                    if durata.seconds() > 0 {
-                        self.segno.durate.imposta(&voce.uri, durata.seconds());
-                        self.segno.mostra_durate();
+                    if durata as u64 > 0 && voce.tratto.is_none() {
+                        self.segno.durate.imposta(&voce.uri, durata as u64);
+                        self.mostra_durate();
                     }
                 }
                 self.barra.set_sensitive(true);
-                self.barra.set_range(0.0, durata.seconds() as f64);
-                self.barra.set_value(posizione.mseconds() as f64 / 1000.0);
+                self.barra.set_range(0.0, durata.floor());
+                self.barra.set_value(posizione);
                 self.tempo.set_label(&format!(
                     "{} / {}",
-                    mm_ss(posizione.seconds()),
-                    mm_ss(durata.seconds())
+                    mm_ss(posizione as u64),
+                    mm_ss(durata as u64)
                 ));
             }
             // Uno stream radio non ha durata: niente barra, solo il tempo d'ascolto.
@@ -659,7 +758,7 @@ impl Stato {
                 self.barra.set_sensitive(false);
                 self.barra.set_value(0.0);
                 self.tempo
-                    .set_label(&format!("{}  ● LIVE", mm_ss(posizione.seconds())));
+                    .set_label(&format!("{}  ● LIVE", mm_ss(posizione as u64)));
             }
         }
     }
@@ -718,47 +817,28 @@ fn pulsante_radio(stato: &Rc<RefCell<Stato>>) -> gtk::MenuButton {
     menu
 }
 
-/// Quello che mostra una riga della griglia (il numero è la sua posizione).
+/// Quello che mostra una riga della griglia: la voce con i suoi tag.
 struct Riga {
-    uri: String,
-    nome: String,
+    voce: Voce,
 }
 
-type Etichette = RefCell<std::collections::HashMap<u32, glib::WeakRef<gtk::Label>>>;
+/// Le celle a vista: (posizione della riga, colonna) → la sua etichetta.
+type Celle = RefCell<std::collections::HashMap<(u32, &'static str), glib::WeakRef<gtk::Label>>>;
 
 /// Chi suona adesso nel pannello, le durate conosciute e le etichette a vista.
 /// La griglia ricicla poche righe mentre scorri: teniamo traccia di quale
-/// etichetta mostra quale posizione, per aggiornarla senza toccare l'elenco.
+/// etichetta mostra quale cella, per aggiornarla senza toccare l'elenco.
 #[derive(Default)]
 struct Segno {
     corrente: std::cell::Cell<Option<u32>>,
-    numeri: Etichette,
-    celle_durata: Etichette,
-    /// L'indirizzo mostrato da ogni cella di durata a vista.
-    uri_a_vista: RefCell<std::collections::HashMap<u32, String>>,
+    celle: Celle,
     durate: durate::Durate,
 }
 
 impl Segno {
-    /// Riscrive le durate delle righe a vista con quello che sappiamo adesso.
-    fn mostra_durate(&self) {
-        let uri = self.uri_a_vista.borrow();
-        for (posizione, etichetta) in self.celle_durata.borrow().iter() {
-            if let (Some(etichetta), Some(uri)) = (etichetta.upgrade(), uri.get(posizione)) {
-                let testo = testo_durata(self.durate.nota(uri));
-                if etichetta.label() != testo {
-                    etichetta.set_label(&testo);
-                }
-            }
-        }
-    }
-}
-
-fn numero_o_segno(posizione: u32, corrente: bool) -> String {
-    if corrente {
-        "▶".into()
-    } else {
-        (posizione + 1).to_string()
+    /// La riga `posizione` è a vista, cioè ha almeno una cella?
+    fn a_vista(&self, posizione: u32) -> bool {
+        self.celle.borrow().keys().any(|(p, _)| *p == posizione)
     }
 }
 
@@ -816,13 +896,15 @@ fn gesti_della_riga(cella: &gtk::ColumnViewCell, etichetta: &gtk::Label) {
     etichetta.add_controller(arrivo);
 }
 
-/// Una colonna di testo: `riempi` scrive l'etichetta quando la riga va a vista.
+/// Una colonna della griglia: ogni cella scrive il suo testo con `colonne::valore`.
+/// Le colonne non scelte restano nella griglia ma nascoste.
 fn colonna(
-    titolo: Option<&str>,
-    allineamento: f32,
-    riempi: impl Fn(u32, &Riga, &gtk::Label) + 'static,
-    libera: impl Fn(&gtk::Label) + 'static,
+    def: &'static colonne::Colonna,
+    segno: &Rc<Segno>,
+    visibile: bool,
 ) -> gtk::ColumnViewColumn {
+    let id = def.id;
+    let allineamento = if def.a_destra { 1.0 } else { 0.0 };
     let fabbrica = gtk::SignalListItemFactory::new();
     fabbrica.connect_setup(move |_, oggetto| {
         let cella = oggetto
@@ -834,6 +916,7 @@ fn colonna(
         cella.set_child(Some(&etichetta));
         gesti_della_riga(cella, &etichetta);
     });
+    let s = segno.clone();
     fabbrica.connect_bind(move |_, oggetto| {
         let cella = oggetto
             .downcast_ref::<gtk::ColumnViewCell>()
@@ -844,29 +927,51 @@ fn colonna(
         ) else {
             return;
         };
-        riempi(cella.position(), &dati.borrow::<Riga>(), &etichetta);
+        let voce = &dati.borrow::<Riga>().voce;
+        let posizione = cella.position();
+        if id == "durata" && voce.durata.is_none() && voce.tratto.is_none() {
+            s.durate.richiedi(&voce.uri);
+            etichetta.set_label(&testo_durata(s.durate.nota(&voce.uri)));
+        } else {
+            etichetta.set_label(&colonne::valore(
+                id,
+                voce,
+                posizione as usize,
+                s.corrente.get() == Some(posizione),
+            ));
+        }
+        s.celle
+            .borrow_mut()
+            .insert((posizione, id), etichetta.downgrade());
     });
+    let s = segno.clone();
     fabbrica.connect_unbind(move |_, oggetto| {
         let cella = oggetto
             .downcast_ref::<gtk::ColumnViewCell>()
             .expect("cella");
         if let Some(etichetta) = cella.child().and_downcast::<gtk::Label>() {
-            libera(&etichetta);
+            s.celle
+                .borrow_mut()
+                .retain(|_, w| w.upgrade().as_ref() != Some(&etichetta));
         }
     });
-    gtk::ColumnViewColumn::new(titolo, Some(fabbrica))
+    let colonna = gtk::ColumnViewColumn::new(Some(colonne::nome(id)), Some(fabbrica));
+    colonna.set_id(Some(id));
+    colonna.set_resizable(true);
+    colonna.set_expand(def.elastica);
+    colonna.set_fixed_width(def.larga as i32);
+    colonna.set_visible(visibile);
+    colonna
 }
 
-fn dimentica(etichette: &Etichette, etichetta: &gtk::Label) {
-    etichette
-        .borrow_mut()
-        .retain(|_, w| w.upgrade().as_ref() != Some(etichetta));
-}
-
-/// La griglia della playlist: numero, titolo e durata.
-/// Crea solo le righe visibili, quindi regge anche playlist di migliaia di radio;
-/// e solo per quelle va a leggere la durata dal file.
-fn crea_vista_playlist(elenco: &gio::ListStore, segno: &Rc<Segno>) -> gtk::ColumnView {
+/// La griglia della playlist, con tutte le colonne di `colonne::COLONNE`: si vedono
+/// quelle scelte nelle impostazioni. Crea solo le righe visibili, quindi regge anche
+/// playlist di migliaia di radio; e solo per quelle va a leggere la durata dal file.
+fn crea_vista_playlist(
+    elenco: &gio::ListStore,
+    segno: &Rc<Segno>,
+    scelte: &[String],
+) -> gtk::ColumnView {
     let vista = gtk::ColumnView::new(Some(gtk::NoSelection::new(Some(elenco.clone()))));
     vista.set_single_click_activate(true);
     vista.set_show_row_separators(true);
@@ -874,55 +979,24 @@ fn crea_vista_playlist(elenco: &gio::ListStore, segno: &Rc<Segno>) -> gtk::Colum
     vista.add_css_class("playlist");
     vista.add_css_class("data-table");
 
-    let (s, s2) = (segno.clone(), segno.clone());
-    let numero = colonna(
-        Some("#"),
-        1.0,
-        move |posizione, _, etichetta| {
-            etichetta.set_label(&numero_o_segno(
-                posizione,
-                s.corrente.get() == Some(posizione),
-            ));
-            s.numeri
-                .borrow_mut()
-                .insert(posizione, etichetta.downgrade());
-        },
-        move |etichetta| dimentica(&s2.numeri, etichetta),
-    );
-    numero.set_fixed_width(52);
-
-    let titolo = colonna(
-        Some(t(Testo::ColonnaTitolo)),
-        0.0,
-        |_, riga, etichetta| {
-            etichetta.set_label(&riga.nome);
-        },
-        |_| {},
-    );
-    titolo.set_expand(true);
-
-    let (s, s2) = (segno.clone(), segno.clone());
-    let durata = colonna(
-        Some(t(Testo::ColonnaDurata)),
-        1.0,
-        move |posizione, riga, etichetta| {
-            s.durate.richiedi(&riga.uri);
-            etichetta.set_label(&testo_durata(s.durate.nota(&riga.uri)));
-            s.uri_a_vista
-                .borrow_mut()
-                .insert(posizione, riga.uri.clone());
-            s.celle_durata
-                .borrow_mut()
-                .insert(posizione, etichetta.downgrade());
-        },
-        move |etichetta| dimentica(&s2.celle_durata, etichetta),
-    );
-    durata.set_fixed_width(68);
-
-    for c in [&numero, &titolo, &durata] {
-        vista.append_column(c);
+    let menu = menu_colonne();
+    for def in colonne::COLONNE {
+        let visibile = scelte.iter().any(|c| c == def.id);
+        let c = colonna(def, segno, visibile);
+        c.set_header_menu(Some(&menu));
+        vista.append_column(&c);
     }
     vista
+}
+
+/// Il menu del clic destro sull'intestazione: una spunta per colonna.
+/// Ogni voce è un'azione `win.col-<id>` con stato vero/falso.
+fn menu_colonne() -> gio::Menu {
+    let menu = gio::Menu::new();
+    for def in colonne::COLONNE {
+        menu.append(Some(colonne::nome(def.id)), Some(&format!("win.col-{}", def.id)));
+    }
+    menu
 }
 
 /// Il pannello playlist sotto i comandi, come nei lettori di una volta:
@@ -1155,6 +1229,44 @@ fn azioni_playlist(finestra: &gtk::ApplicationWindow, stato: &Rc<RefCell<Stato>>
         finestra.add_action(&azione);
     }
 
+    // Le colonne: una spunta per ognuna nel menu dell'intestazione. Ne resta sempre
+    // almeno una a vista, e la scelta si salva nelle impostazioni.
+    let scelte = stato.borrow().impostazioni.colonne.clone();
+    for def in colonne::COLONNE {
+        let id = def.id;
+        let acceso = scelte.iter().any(|c| c == id);
+        let azione = gio::SimpleAction::new_stateful(&format!("col-{id}"), None, &acceso.to_variant());
+        let s = stato.clone();
+        azione.connect_activate(move |azione, _| {
+            let acceso = !azione.state().and_then(|v| v.get::<bool>()).unwrap_or(false);
+            let mut stato = s.borrow_mut();
+            let mut scelte = stato.impostazioni.colonne.clone();
+            if acceso {
+                scelte.push(id.to_string());
+            } else {
+                scelte.retain(|c| c != id);
+            }
+            // Almeno una colonna deve restare a vista.
+            if scelte.is_empty() {
+                return;
+            }
+            // Nell'ordine del menu, qualunque sia l'ordine in cui le hai accese.
+            scelte.sort_by_key(|c| colonne::COLONNE.iter().position(|d| d.id == c.as_str()));
+            azione.set_state(&acceso.to_variant());
+            let colonne_gtk = stato.vista.columns();
+            for i in 0..colonne_gtk.n_items() {
+                if let Some(c) = colonne_gtk.item(i).and_downcast::<gtk::ColumnViewColumn>() {
+                    if c.id().as_deref() == Some(id) {
+                        c.set_visible(acceso);
+                    }
+                }
+            }
+            stato.impostazioni.colonne = scelte;
+            stato.impostazioni.salva();
+        });
+        finestra.add_action(&azione);
+    }
+
     let togli = gio::SimpleAction::new("togli", Some(glib::VariantTy::UINT32));
     let s = stato.clone();
     togli.connect_activate(move |_, v| {
@@ -1327,6 +1439,7 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
     let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.05);
     volume.set_draw_value(false);
     let impostazioni = Impostazioni::carica();
+    let colonne_scelte = impostazioni.colonne.clone();
     volume.set_value(impostazioni.volume);
     volume.set_hexpand(true);
     volume.set_tooltip_text(Some(t(Testo::Volume)));
@@ -1360,10 +1473,11 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
         errori: 0,
         riprendi: None,
         salta_a: None,
+        avvia_da: None,
         qualita: Qualita::default(),
         impostazioni,
         elenco: elenco.clone(),
-        vista: crea_vista_playlist(&elenco, &segno),
+        vista: crea_vista_playlist(&elenco, &segno, &colonne_scelte),
         segno: segno.clone(),
         avviso_fino: None,
         conteggio: gtk::Label::new(None),
@@ -1483,10 +1597,13 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
                 gst::MessageView::AsyncDone(..) => {
                     let mut stato = s.borrow_mut();
                     stato.errori = 0;
-                    if let Some(secondi) = stato.salta_a.take() {
-                        if !stato.qualita.radio {
-                            stato.vai_a(secondi as f64);
-                        }
+                    let secondi = stato.salta_a.take().filter(|_| !stato.qualita.radio);
+                    if stato.avvia_da.take().is_some() {
+                        // Traccia di un .cue: dal suo punto (più l'eventuale ripresa), poi si suona.
+                        stato.vai_a(secondi.unwrap_or(0) as f64);
+                        let _ = stato.playbin.set_state(gst::State::Playing);
+                    } else if let Some(secondi) = secondi {
+                        stato.vai_a(secondi as f64);
                     }
                 }
                 gst::MessageView::Error(errore) => {
@@ -1564,7 +1681,7 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
         stato.aggiorna_tempo();
         // Le durate lette in sottofondo compaiono man mano.
         if stato.segno.durate.raccogli() {
-            stato.segno.mostra_durate();
+            stato.mostra_durate();
         }
         glib::ControlFlow::Continue
     });
@@ -1572,6 +1689,8 @@ fn costruisci_finestra(app: &gtk::Application) -> Finestra {
     // Il VU meter si muove più spesso del resto, circa 30 volte al secondo.
     let s = stato.clone();
     glib::timeout_add_local(Duration::from_millis(33), move || {
+        // La fine di una traccia di .cue si controlla qui, per cambiare al punto giusto.
+        s.borrow_mut().controlla_fine();
         let stato = s.borrow();
         let posizione = stato
             .sta_suonando()
@@ -1730,9 +1849,17 @@ fn main() -> glib::ExitCode {
 mod test_griglia {
     use super::*;
 
+    /// Il menu ha una voce per ogni colonna, ciascuna con la sua azione `win.col-<id>`.
     #[test]
-    fn testo_del_numero() {
-        assert_eq!(numero_o_segno(0, false), "1");
-        assert_eq!(numero_o_segno(0, true), "▶");
+    fn il_menu_ha_tutte_le_colonne() {
+        let menu = menu_colonne();
+        assert_eq!(menu.n_items() as usize, colonne::QUANTE);
+    }
+
+    /// Senza celle a vista una riga non risulta a vista.
+    #[test]
+    fn riga_a_vista() {
+        let segno = Segno::default();
+        assert!(!segno.a_vista(3));
     }
 }
