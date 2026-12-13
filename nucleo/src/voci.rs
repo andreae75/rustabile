@@ -1,4 +1,4 @@
-//! Le voci della playlist: file, cartelle, playlist e radio, sempre come URI.
+//! Le voci della playlist: file, cartelle, playlist, fogli .cue e radio, sempre come URI.
 //!
 //! Le playlist possono stare anche in rete: chi chiama passa la funzione che
 //! legge il contenuto di un indirizzo (GIO sotto GTK, HTTP di Windows sotto WinUI).
@@ -11,6 +11,16 @@ use url::Url;
 const ESTENSIONI_AUDIO: &[&str] = &["mp3", "flac", "ogg", "opus", "m4a", "aac", "wav", "wma"];
 /// Estensioni delle playlist che sappiamo leggere.
 const ESTENSIONI_PLAYLIST: &[&str] = &["m3u", "m3u8", "pls"];
+/// Il foglio .cue: le tracce di un disco intero salvato in un solo file audio.
+const ESTENSIONE_CUE: &str = "cue";
+
+/// Un pezzo di un file audio, in secondi: le tracce di un .cue stanno tutte
+/// nello stesso file. Senza `fine` si va fino in fondo al file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tratto {
+    pub inizio: f64,
+    pub fine: Option<f64>,
+}
 
 /// Legge il contenuto di un indirizzo (file o rete); `None` se non ci riesce.
 pub type Leggi<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
@@ -27,6 +37,8 @@ pub struct Voce {
     /// La playlist locale (.m3u/.pls) da cui arriva, se c'è: cestinando il brano
     /// ne togliamo anche la riga, se il file della playlist è scrivibile.
     pub origine: Option<PathBuf>,
+    /// Per le tracce di un .cue: il pezzo del file da suonare.
+    pub tratto: Option<Tratto>,
 }
 
 /// Il percorso sul disco di un URI `file://`; `None` per gli indirizzi di rete.
@@ -125,12 +137,13 @@ fn leggi_playlist(uri: &str, leggi: Leggi) -> Vec<Voce> {
     // I file salvati da Windows possono iniziare con il "BOM": non fa parte del testo.
     let testo = testo.trim_start_matches('\u{feff}');
     let origine = percorso(uri);
-    let voce = |uri: String, nome: String, durata: Option<u64>| Voce {
+    let voce = |uri: String, nome: String, durata: Option<u64>, tratto: Option<Tratto>| Voce {
         id: 0,
         uri,
         nome,
         durata,
         origine: origine.clone(),
+        tratto,
     };
     // Nelle playlist -1 (o 0) vuol dire "durata sconosciuta".
     let secondi = |t: &str| t.trim().parse::<u64>().ok().filter(|s| *s > 0);
@@ -157,23 +170,168 @@ fn leggi_playlist(uri: &str, leggi: Leggi) -> Vec<Voce> {
             let u = risolvi_voce(uri, &indirizzo);
             let nome = titoli.remove(&n).unwrap_or_else(|| nome_da_uri(&u));
             let durata = lunghezze.get(&n).and_then(|t| secondi(t));
-            voci.push(voce(u, nome, durata));
+            voci.push(voce(u, nome, durata, None));
         }
     } else {
         // Formato M3U: una voce per riga; "#EXTINF:durata,Titolo" dà il nome alla riga dopo.
+        // "#EXTVLCOPT:start-time=…" e "stop-time=…" (come in VLC) ne suonano solo un pezzo.
         let mut prossimo_nome: Option<String> = None;
         let mut prossima_durata: Option<u64> = None;
+        let (mut inizio, mut fine): (Option<f64>, Option<f64>) = (None, None);
         for riga in testo.lines().map(str::trim) {
             if let Some(info) = riga.strip_prefix("#EXTINF:") {
                 prossimo_nome = info.split_once(',').map(|(_, t)| t.trim().to_string());
                 // "123" oppure "123 chiave=valore…" prima della virgola.
                 prossima_durata = info.split([',', ' ']).next().and_then(|t| secondi(t));
+            } else if let Some(opzione) = riga.strip_prefix("#EXTVLCOPT:") {
+                if let Some((chiave, valore)) = opzione.split_once('=') {
+                    let valore = valore.trim().parse::<f64>().ok().filter(|s| *s >= 0.0);
+                    match chiave.trim() {
+                        "start-time" => inizio = valore,
+                        "stop-time" => fine = valore,
+                        _ => {}
+                    }
+                }
             } else if !riga.is_empty() && !riga.starts_with('#') {
                 let u = risolvi_voce(uri, riga);
                 let nome = prossimo_nome.take().unwrap_or_else(|| nome_da_uri(&u));
-                voci.push(voce(u, nome, prossima_durata.take()));
+                let tratto = (inizio.is_some() || fine.is_some()).then(|| Tratto {
+                    inizio: inizio.unwrap_or(0.0),
+                    fine,
+                });
+                (inizio, fine) = (None, None);
+                voci.push(voce(u, nome, prossima_durata.take(), tratto));
             }
         }
+    }
+    voci
+}
+
+/// Il testo di un .cue: di solito UTF-8, ma quelli vecchi sono in Latin-1
+/// (ogni byte è già il suo carattere).
+fn testo_cue(byte: &[u8]) -> String {
+    let testo = match std::str::from_utf8(byte) {
+        Ok(t) => t.to_string(),
+        Err(_) => byte.iter().map(|&b| char::from(b)).collect(),
+    };
+    testo.trim_start_matches('\u{feff}').to_string()
+}
+
+/// "mm:ss:ff" del .cue in secondi: i "frame" sono 75 al secondo, come sui CD.
+fn tempo_cue(testo: &str) -> Option<f64> {
+    let mut parti = testo.trim().split(':').map(|p| p.parse::<u32>().ok());
+    let (m, s, f) = (parti.next()??, parti.next()??, parti.next()??);
+    Some(f64::from(m) * 60.0 + f64::from(s) + f64::from(f) / 75.0)
+}
+
+/// Il valore di una riga del .cue: quello fra virgolette, oppure tutto il resto.
+fn valore_cue(resto: &str) -> String {
+    let resto = resto.trim();
+    match resto.strip_prefix('"') {
+        Some(dentro) => dentro.split('"').next().unwrap_or_default().to_string(),
+        None => resto.to_string(),
+    }
+}
+
+/// Il file audio nominato dal .cue. Spesso il .cue parla del .wav del CD ma
+/// accanto c'è lo stesso disco convertito (.flac, .mp3…): prendiamo quello.
+fn file_del_cue(cue: &str, nome: &str) -> String {
+    let uri = risolvi_voce(cue, nome);
+    let Some(p) = percorso(&uri) else { return uri };
+    if p.is_file() {
+        return uri;
+    }
+    ESTENSIONI_AUDIO
+        .iter()
+        .map(|est| p.with_extension(est))
+        .find(|altro| altro.is_file())
+        .map_or(uri, |altro| uri_da_percorso(&altro))
+}
+
+/// Legge un foglio .cue: ogni TRACK diventa una voce, dal suo INDEX 01
+/// fino all'INDEX 01 della traccia dopo (o alla fine del file).
+fn leggi_cue(uri: &str, leggi: Leggi) -> Vec<Voce> {
+    let Some(byte) = leggi(uri) else {
+        eprintln!("Impossibile leggere il foglio .cue {uri}");
+        return Vec::new();
+    };
+    struct Traccia {
+        numero: u32,
+        titolo: Option<String>,
+        esecutore: Option<String>,
+        /// Il file e il punto dell'INDEX 01: il FILE può cambiare dopo il TRACK.
+        inizio: Option<(String, f64)>,
+    }
+    let mut tracce: Vec<Traccia> = Vec::new();
+    let (mut esecutore_disco, mut file) = (None, None::<String>);
+    for riga in testo_cue(&byte).lines() {
+        let (comando, resto) = riga.trim().split_once(char::is_whitespace).unwrap_or((riga.trim(), ""));
+        match comando.to_ascii_uppercase().as_str() {
+            "FILE" => {
+                // FILE "nome del file.flac" WAVE: l'ultima parola è il tipo.
+                let resto = resto.trim();
+                let nome = if resto.starts_with('"') {
+                    valore_cue(resto)
+                } else {
+                    resto.rsplit_once(' ').map_or(resto, |(n, _)| n).to_string()
+                };
+                file = Some(file_del_cue(uri, &nome));
+            }
+            "TRACK" => tracce.push(Traccia {
+                numero: resto.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0),
+                titolo: None,
+                esecutore: None,
+                inizio: None,
+            }),
+            "TITLE" => {
+                if let Some(t) = tracce.last_mut() {
+                    t.titolo = Some(valore_cue(resto));
+                }
+            }
+            "PERFORMER" => match tracce.last_mut() {
+                Some(t) => t.esecutore = Some(valore_cue(resto)),
+                None => esecutore_disco = Some(valore_cue(resto)),
+            },
+            "INDEX" => {
+                let mut parti = resto.split_whitespace();
+                if parti.next().and_then(|n| n.parse::<u32>().ok()) == Some(1)
+                    && let (Some(t), Some(f), Some(s)) =
+                        (tracce.last_mut(), &file, parti.next().and_then(tempo_cue))
+                {
+                    t.inizio = Some((f.clone(), s));
+                }
+            }
+            _ => {}
+        }
+    }
+    let tracce: Vec<_> = tracce.into_iter().filter(|t| t.inizio.is_some()).collect();
+    let mut voci = Vec::new();
+    for (i, traccia) in tracce.iter().enumerate() {
+        let Some((file, inizio)) = &traccia.inizio else { continue };
+        // Finisce dove comincia la prossima, se è nello stesso file.
+        let fine = tracce
+            .get(i + 1)
+            .and_then(|dopo| dopo.inizio.as_ref())
+            .filter(|(f, s)| f == file && s > inizio)
+            .map(|(_, s)| *s);
+        let titolo = traccia
+            .titolo
+            .clone()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| format!("{} {:02}", nome_da_uri(file), traccia.numero));
+        let nome = match traccia.esecutore.as_ref().or(esecutore_disco.as_ref()) {
+            Some(e) if !e.is_empty() => format!("{e} - {titolo}"),
+            _ => titolo,
+        };
+        voci.push(Voce {
+            id: 0,
+            uri: file.clone(),
+            nome,
+            durata: fine.map(|f| (f - inizio).round() as u64).filter(|d| *d > 0),
+            // Il .cue non va mai riscritto, e il file è di tutto il disco.
+            origine: None,
+            tratto: Some(Tratto { inizio: *inizio, fine }),
+        });
     }
     voci
 }
@@ -309,11 +467,25 @@ fn esplora(cartella: &Path, leggi: Leggi, risultato: &mut Vec<Voce>) {
         })
         .collect();
     figli.sort();
+    // Un disco con il suo .cue: suoniamo le tracce del .cue, non il file intero.
+    let mut dai_cue = std::collections::HashMap::new();
+    for (figlio, e_cartella) in &figli {
+        if !e_cartella && estensione(&figlio.to_string_lossy()) == ESTENSIONE_CUE {
+            dai_cue.insert(figlio.clone(), leggi_cue(&uri_da_percorso(figlio), leggi));
+        }
+    }
+    let nei_cue: std::collections::HashSet<String> =
+        dai_cue.values().flatten().map(|v| v.uri.clone()).collect();
     for (figlio, e_cartella) in figli {
         if e_cartella {
             esplora(&figlio, leggi, risultato);
+        } else if let Some(tracce) = dai_cue.remove(&figlio) {
+            risultato.extend(tracce);
         } else {
-            raccogli_file(&uri_da_percorso(&figlio), leggi, risultato);
+            let uri = uri_da_percorso(&figlio);
+            if !nei_cue.contains(&uri) {
+                raccogli_file(&uri, leggi, risultato);
+            }
         }
     }
 }
@@ -322,6 +494,8 @@ fn raccogli_file(uri: &str, leggi: Leggi, risultato: &mut Vec<Voce>) {
     let est = estensione(uri);
     if ESTENSIONI_PLAYLIST.contains(&est.as_str()) {
         risultato.extend(leggi_playlist(uri, leggi));
+    } else if est == ESTENSIONE_CUE {
+        risultato.extend(leggi_cue(uri, leggi));
     } else if percorso(uri).is_none() || ESTENSIONI_AUDIO.contains(&est.as_str()) {
         // File audio locale, oppure indirizzo di uno stream.
         risultato.push(Voce {
@@ -330,6 +504,7 @@ fn raccogli_file(uri: &str, leggi: Leggi, risultato: &mut Vec<Voce>) {
             nome: nome_da_uri(uri),
             durata: None,
             origine: None,
+            tratto: None,
         });
     }
 }
@@ -449,6 +624,52 @@ mod test {
             std::fs::read_to_string(&lista).unwrap(),
             "[playlist]\r\nFile1=a.mp3\r\nTitle1=A\r\nFile2=c.mp3\r\nTitle2=C\r\nNumberOfEntries=2\r\nVersion=2\r\n"
         );
+    }
+
+    #[test]
+    fn cue_con_tracce_esecutori_e_file_convertito() {
+        let d = cartella("cue");
+        // Il .cue parla del .wav, ma accanto c'è il .flac; testo in Latin-1.
+        std::fs::write(d.join("album/Disco.flac"), b"").unwrap();
+        let mut testo = b"REM GENRE Rock\r\nPERFORMER \"Gruppo\"\r\nTITLE \"Il disco\"\r\nFILE \"Disco.wav\" WAVE\r\n  TRACK 01 AUDIO\r\n    TITLE \"Prima\"\r\n    INDEX 01 00:00:00\r\n  TRACK 02 AUDIO\r\n    TITLE \"Citt".to_vec();
+        testo.push(0xE0); // "à" in Latin-1
+        testo.extend_from_slice(b"\"\r\n    PERFORMER \"Ospite\"\r\n    INDEX 00 03:58:00\r\n    INDEX 01 04:00:37\r\n  TRACK 03 AUDIO\r\n    INDEX 01 07:30:00\r\n");
+        std::fs::write(d.join("album/Disco.cue"), testo).unwrap();
+        let voci = voci_di(&d.join("album/Disco.cue"));
+        let nomi: Vec<_> = voci.iter().map(|v| v.nome.as_str()).collect();
+        assert_eq!(nomi, ["Gruppo - Prima", "Ospite - Città", "Gruppo - Disco 03"]);
+        assert!(voci.iter().all(|v| v.uri.ends_with("album/Disco.flac") && v.origine.is_none()));
+        assert_eq!(voci[0].tratto, Some(Tratto { inizio: 0.0, fine: Some(240.0 + 37.0 / 75.0) }));
+        assert_eq!(voci[1].durata, Some(210));
+        assert_eq!(voci[2].tratto, Some(Tratto { inizio: 450.0, fine: None }));
+        assert_eq!(voci[2].durata, None);
+    }
+
+    #[test]
+    fn cartella_con_cue_non_ripete_il_file_intero() {
+        let d = cartella("cue-cartella");
+        std::fs::write(d.join("album/Disco.flac"), b"").unwrap();
+        std::fs::write(
+            d.join("album/Disco.cue"),
+            "FILE \"Disco.flac\" WAVE\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\n TRACK 02 AUDIO\n  INDEX 01 01:00:00\n",
+        )
+        .unwrap();
+        let voci = voci_di(&d.join("album"));
+        let nomi: Vec<_> = voci.iter().map(|v| v.nome.as_str()).collect();
+        assert_eq!(nomi, ["01 - Uno", "02 - Due", "Disco 01", "Disco 02"]);
+    }
+
+    #[test]
+    fn m3u_con_pezzi_alla_vlc() {
+        let d = cartella("m3u-pezzi");
+        std::fs::write(
+            d.join("lista.m3u"),
+            "#EXTM3U\n#EXTINF:60,Uno\n#EXTVLCOPT:start-time=30.5\n#EXTVLCOPT:stop-time=90.5\nalbum/01 - Uno.mp3\nalbum/02 - Due.flac\n",
+        )
+        .unwrap();
+        let voci = voci_di(&d.join("lista.m3u"));
+        assert_eq!(voci[0].tratto, Some(Tratto { inizio: 30.5, fine: Some(90.5) }));
+        assert_eq!(voci[1].tratto, None);
     }
 
     #[test]

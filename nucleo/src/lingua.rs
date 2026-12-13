@@ -97,6 +97,7 @@ pub enum Testo {
     Cestina,
     SpostatoNelCestino,
     ErroreCestino,
+    ToltoDalDisco,
     TrascinaSuona,
     TrascinaSuonaSpiegazione,
     Descrizione,
@@ -363,6 +364,14 @@ pub fn t(testo: Testo) -> &'static str {
             Es => "Movido a la papelera:",
             Fr => "Mis à la corbeille :",
             Pt => "Movido para o lixo:",
+        },
+        ToltoDalDisco => match l {
+            It => "Tolto dalla playlist (il file è di tutto il disco, resta dov'è):",
+            En => "Removed from the playlist (the file holds the whole disc, so it stays):",
+            De => "Aus der Wiedergabeliste entfernt (die Datei enthält das ganze Album und bleibt):",
+            Es => "Quitado de la lista (el archivo contiene todo el disco y se queda):",
+            Fr => "Retiré de la liste (le fichier contient tout le disque, il reste en place) :",
+            Pt => "Removido da lista (o arquivo contém o disco inteiro e fica onde está):",
         },
         ErroreCestino => match l {
             It => "Impossibile spostare nel Cestino:",

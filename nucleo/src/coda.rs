@@ -35,7 +35,15 @@ impl Coda {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| voce.uri.clone());
             let secondi = durata(voce).map_or(-1, |s| s as i64);
-            testo.push_str(&format!("#EXTINF:{secondi},{}\n{dove}\n", voce.nome));
+            testo.push_str(&format!("#EXTINF:{secondi},{}\n", voce.nome));
+            // Le tracce di un .cue: il pezzo del file, scritto come lo legge anche VLC.
+            if let Some(tratto) = voce.tratto {
+                testo.push_str(&format!("#EXTVLCOPT:start-time={}\n", tratto.inizio));
+                if let Some(fine) = tratto.fine {
+                    testo.push_str(&format!("#EXTVLCOPT:stop-time={fine}\n"));
+                }
+            }
+            testo.push_str(&format!("{dove}\n"));
         }
         testo
     }

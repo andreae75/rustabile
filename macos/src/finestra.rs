@@ -128,7 +128,7 @@ fn aggiungi_in_sottofondo(uri: Vec<String>, suona: bool) {
 impl Rustabile {
     fn suona(&mut self, indice: usize) {
         let Some(voce) = self.coda.voci.get(indice) else { return };
-        let (uri, id) = (voce.uri.clone(), voce.id);
+        let (uri, id, tratto) = (voce.uri.clone(), voce.id, voce.tratto);
         self.giro.segna(id);
         self.coda.corrente = Some(indice);
         self.v.vu.azzera();
@@ -136,7 +136,7 @@ impl Rustabile {
         self.qualita = Qualita::per(&uri);
         self.dettagli.clear();
         self.durata = None;
-        if let Err(e) = self.audio.suona(&uri) {
+        if let Err(e) = self.audio.suona(&uri, tratto) {
             self.avvisa(e);
         }
         self.aggiorna_elenco();
@@ -250,12 +250,14 @@ impl Rustabile {
 
     /// Sposta nel Cestino il file del brano in corso, lo toglie dalla playlist e
     /// passa al successivo. Una radio non è un file: la togliamo solo dalla playlist.
+    /// Nemmeno una traccia di .cue: il suo file contiene tutto il disco.
     fn cestina(&mut self) {
         let Some(i) = self.coda.corrente else { return };
-        let Voce { uri, nome, origine, .. } = self.coda.voci[i].clone();
+        let Voce { uri, nome, origine, tratto, .. } = self.coda.voci[i].clone();
         self.audio.chiudi();
         let mut da_dove = String::new();
-        if let Some(p) = percorso(&uri) {
+        let messaggio = if tratto.is_some() { Testo::ToltoDalDisco } else { Testo::SpostatoNelCestino };
+        if let Some(p) = percorso(&uri).filter(|_| tratto.is_none()) {
             let url = NSURL::fileURLWithPath(&ns(&p.to_string_lossy()));
             if let Err(e) =
                 objc2_foundation::NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None)
@@ -289,7 +291,7 @@ impl Rustabile {
             }
         }
         self.aggiorna_elenco();
-        self.avvisa(format!("{} {nome}{da_dove}", t(Testo::SpostatoNelCestino)));
+        self.avvisa(format!("{} {nome}{da_dove}", t(messaggio)));
     }
 
     fn avvisa(&mut self, testo: impl Into<String>) {

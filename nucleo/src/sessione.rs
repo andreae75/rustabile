@@ -1,10 +1,12 @@
 //! "Riprendi dove eri": la playlist, il brano e il punto in cui si era.
 //! Sta in `~/.local/share/rustabile/sessione.tsv`: prima riga "brano, secondi",
-//! poi una voce per riga (indirizzo, durata, playlist di provenienza, nome).
+//! poi una voce per riga (indirizzo, durata, playlist di provenienza, nome e,
+//! per le tracce di un .cue, inizio e fine nel file).
 
 use std::path::{Path, PathBuf};
 
 use crate::Voce;
+use crate::voci::Tratto;
 
 pub struct Sessione {
     pub voci: Vec<Voce>,
@@ -44,8 +46,11 @@ pub fn salva<'a>(
             .origine
             .as_ref()
             .map_or(String::new(), |p| pulito(&p.to_string_lossy()));
+        let tratto = voce.tratto.map_or(String::new(), |t| {
+            format!("\t{}\t{}", t.inizio, t.fine.map_or(String::new(), |f| f.to_string()))
+        });
         testo.push_str(&format!(
-            "{}\t{durata}\t{origine}\t{}\n",
+            "{}\t{durata}\t{origine}\t{}{tratto}\n",
             voce.uri,
             pulito(&voce.nome)
         ));
@@ -65,15 +70,21 @@ pub fn carica(file: &Path) -> Option<Sessione> {
     let (brano, secondi) = righe.next()?.split_once('\t')?;
     let voci: Vec<Voce> = righe
         .filter_map(|riga| {
-            let mut campi = riga.splitn(4, '\t');
+            let mut campi = riga.split('\t');
             let (uri, durata, origine, nome) =
                 (campi.next()?, campi.next()?, campi.next()?, campi.next()?);
+            // Le sessioni salvate prima del .cue non hanno le ultime due colonne.
+            let tratto = campi.next().and_then(|s| s.parse().ok()).map(|inizio| Tratto {
+                inizio,
+                fine: campi.next().and_then(|s| s.parse().ok()),
+            });
             Some(Voce {
                 id: 0,
                 uri: uri.to_string(),
                 nome: nome.to_string(),
                 durata: durata.parse().ok(),
                 origine: (!origine.is_empty()).then(|| origine.into()),
+                tratto,
             })
         })
         .collect();
@@ -102,11 +113,16 @@ mod test {
             nome: nome.into(),
             durata: None,
             origine: origine.map(Into::into),
+            tratto: None,
         };
-        let voci = [voce("uno", None), voce("due", Some("/liste/a.m3u"))];
+        let mut traccia = voce("tre", None);
+        traccia.tratto = Some(Tratto { inizio: 12.5, fine: None });
+        let voci = [voce("uno", None), voce("due", Some("/liste/a.m3u")), traccia];
         salva(&file, voci.iter().map(|v| (v, Some(61))), Some(1), 42).unwrap();
         let s = carica(&file).unwrap();
-        assert_eq!((s.corrente, s.secondi, s.voci.len()), (Some(1), 42, 2));
+        assert_eq!((s.corrente, s.secondi, s.voci.len()), (Some(1), 42, 3));
+        assert_eq!(s.voci[2].tratto, Some(Tratto { inizio: 12.5, fine: None }));
+        assert_eq!(s.voci[1].tratto, None);
         assert_eq!(s.voci[1].nome, "due");
         assert_eq!(s.voci[1].durata, Some(61));
         assert_eq!(
