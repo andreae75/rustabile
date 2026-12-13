@@ -11,7 +11,7 @@ use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSLayoutConstraint, NSMenu, NSTextAlignment, NSTextFieldCell, NSStackViewDistribution, 
     NSAlert, NSApplication, NSApplicationDelegate, NSBackingStoreType, NSButton, NSButtonType, NSControlStateValueOff,
     NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSFont, NSFontWeightBold, NSLayoutAttribute,
-    NSLayoutConstraintOrientation, NSLineBreakMode, NSMenuItem, NSPopUpButton, NSSavePanel, NSScrollView, NSSlider,
+    NSLayoutConstraintOrientation, NSLineBreakMode, NSMenuItem, NSSavePanel, NSScrollView, NSSlider,
     NSStackView, NSTableColumn, NSTableView, NSTableViewDataSource, NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL};
@@ -25,7 +25,6 @@ use rustbox::mac::{self as rb, Barra, Bersaglio, Voce as VoceMenu, ns};
 use crate::audio::Audio;
 use crate::vu::Vu;
 
-const CODICI_LINGUA: [&str; 7] = ["auto", "it", "en", "de", "es", "fr", "pt"];
 const LARGHEZZA: f64 = 600.0;
 /// Oltre questo numero di voci l'elenco scorre.
 /// L'elenco della playlist si apre alto così; poi si allarga trascinando la finestra.
@@ -429,9 +428,10 @@ impl Rustabile {
     }
 }
 
-/// Le preferenze in un avviso: trascinare suona subito, la lingua.
+/// Le preferenze in un avviso: trascinare suona subito. La lingua è quella comune di
+/// Rustbox, scelta nella Plancia.
 fn preferenze(mtm: MainThreadMarker) {
-    let Some(imp) = con(|r| (r.impostazioni.trascina_suona, r.impostazioni.lingua.clone())) else { return };
+    let Some(trascina_suona) = con(|r| r.impostazioni.trascina_suona) else { return };
     let a = NSAlert::new(mtm);
     a.setMessageText(&ns(t(Testo::Preferenze)));
     a.addButtonWithTitle(&ns(t(Testo::Chiudi)));
@@ -439,26 +439,15 @@ fn preferenze(mtm: MainThreadMarker) {
     pila.setAlignment(NSLayoutAttribute::Leading);
     let trascina =
         unsafe { NSButton::checkboxWithTitle_target_action(&ns(t(Testo::TrascinaSuona)), None, None, mtm) };
-    trascina.setState(if imp.0 { NSControlStateValueOn } else { NSControlStateValueOff });
+    trascina.setState(if trascina_suona { NSControlStateValueOn } else { NSControlStateValueOff });
     pila.addArrangedSubview(&trascina);
     pila.addArrangedSubview(&rb::etichetta_a_capo(mtm, t(Testo::TrascinaSuonaSpiegazione), 300.0));
-    pila.addArrangedSubview(&rb::grassetto(mtm, t(Testo::TitoloLingua), 13.0));
-    pila.addArrangedSubview(&rb::etichetta_a_capo(mtm, t(Testo::LinguaSpiegazione), 300.0));
-    let lingue = NSPopUpButton::new(mtm);
-    for nome in [t(Testo::LinguaAutomatica), "Italiano", "English", "Deutsch", "Español", "Français", "Português"] {
-        lingue.addItemWithTitle(&ns(nome));
-    }
-    let scelta = CODICI_LINGUA.iter().position(|c| *c == imp.1).unwrap_or(0);
-    lingue.selectItemAtIndex(scelta as isize);
-    pila.addArrangedSubview(&lingue);
     pila.setFrameSize(pila.fittingSize());
     a.setAccessoryView(Some(&pila));
     a.runModal();
     let trascina_suona = trascina.state() == NSControlStateValueOn;
-    let lingua = CODICI_LINGUA.get(lingue.indexOfSelectedItem().max(0) as usize).unwrap_or(&"auto").to_string();
     con(|r| {
         r.impostazioni.trascina_suona = trascina_suona;
-        r.impostazioni.lingua = lingua;
         r.impostazioni.salva();
     });
 }
@@ -1112,8 +1101,10 @@ fn lingua_rustbox() -> rustbox::Lingua {
 }
 
 pub fn avvia() {
-    let di_sistema = rb::lingua_del_mac("RUSTABILE_LINGUA").codice();
-    lingua::inizializza(&Impostazioni::carica().lingua, &[di_sistema]);
+    // Sul Mac la lingua è una sola per tutta la raccolta: quella comune di Rustbox
+    // (dalla Plancia), altrimenti quella del Mac. La voce `lingua` del file non conta.
+    let comune = rb::lingua_del_mac("RUSTABILE_LINGUA").codice();
+    lingua::inizializza("auto", &[comune]);
     let in_primo_piano = Impostazioni::carica().in_primo_piano;
     let mtm = rb::principale();
     let d = Delegato::new(mtm);
